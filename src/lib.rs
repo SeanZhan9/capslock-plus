@@ -1,0 +1,270 @@
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+const CONFIG_FILE_NAME: &str = "capslock-plus.conf";
+pub const DEFAULT_CONFIG_CONTENT: &str = "\
+# CapsLock Plus key mappings.
+# Each mapping is used while CapsLock is held: source = target
+
+[mappings]
+h = left
+j = down
+k = up
+l = right
+";
+
+pub type KeyMappings = [Option<u16>; 256];
+
+fn config_path_candidates() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+
+    if let Ok(mut path) = std::env::current_exe() {
+        path.pop();
+        path.push(CONFIG_FILE_NAME);
+        paths.push(path);
+    }
+
+    if let Ok(mut path) = std::env::current_dir() {
+        path.push(CONFIG_FILE_NAME);
+        if !paths.iter().any(|existing| existing == &path) {
+            paths.push(path);
+        }
+    }
+
+    paths
+}
+
+fn parse_key_name(name: &str) -> std::result::Result<u16, String> {
+    let normalized = name
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\'')
+        .to_ascii_uppercase()
+        .replace(['-', ' '], "_");
+    let key = normalized.strip_prefix("VK_").unwrap_or(&normalized);
+
+    if key.len() == 1 {
+        let byte = key.as_bytes()[0];
+        if byte.is_ascii_alphanumeric() {
+            return Ok(byte as u16);
+        }
+    }
+
+    if let Some(number) = key.strip_prefix('F') {
+        if let Ok(number) = number.parse::<u16>() {
+            if (1..=24).contains(&number) {
+                return Ok(111 + number);
+            }
+        }
+    }
+
+    let vk = match key {
+        "LEFT" | "ARROW_LEFT" => 0x25,
+        "UP" | "ARROW_UP" => 0x26,
+        "RIGHT" | "ARROW_RIGHT" => 0x27,
+        "DOWN" | "ARROW_DOWN" => 0x28,
+        "BACK" | "BACKSPACE" => 0x08,
+        "TAB" => 0x09,
+        "ENTER" | "RETURN" => 0x0D,
+        "SHIFT" => 0x10,
+        "CTRL" | "CONTROL" => 0x11,
+        "ALT" | "MENU" => 0x12,
+        "PAUSE" => 0x13,
+        "CAPSLOCK" | "CAPS_LOCK" | "CAPITAL" => 0x14,
+        "ESC" | "ESCAPE" => 0x1B,
+        "SPACE" => 0x20,
+        "PAGEUP" | "PAGE_UP" | "PGUP" | "PRIOR" => 0x21,
+        "PAGEDOWN" | "PAGE_DOWN" | "PGDN" | "NEXT" => 0x22,
+        "END" => 0x23,
+        "HOME" => 0x24,
+        "INSERT" | "INS" => 0x2D,
+        "DELETE" | "DEL" => 0x2E,
+        "LWIN" | "LEFT_WIN" => 0x5B,
+        "RWIN" | "RIGHT_WIN" => 0x5C,
+        "APPS" => 0x5D,
+        "NUMPAD0" => 0x60,
+        "NUMPAD1" => 0x61,
+        "NUMPAD2" => 0x62,
+        "NUMPAD3" => 0x63,
+        "NUMPAD4" => 0x64,
+        "NUMPAD5" => 0x65,
+        "NUMPAD6" => 0x66,
+        "NUMPAD7" => 0x67,
+        "NUMPAD8" => 0x68,
+        "NUMPAD9" => 0x69,
+        "MULTIPLY" => 0x6A,
+        "ADD" => 0x6B,
+        "SUBTRACT" => 0x6D,
+        "DECIMAL" => 0x6E,
+        "DIVIDE" => 0x6F,
+        "NUMLOCK" | "NUM_LOCK" => 0x90,
+        "SCROLLLOCK" | "SCROLL_LOCK" => 0x91,
+        "VOLUME_MUTE" => 0xAD,
+        "VOLUME_DOWN" => 0xAE,
+        "VOLUME_UP" => 0xAF,
+        "MEDIA_NEXT" | "MEDIA_NEXT_TRACK" => 0xB0,
+        "MEDIA_PREV" | "MEDIA_PREV_TRACK" => 0xB1,
+        "MEDIA_STOP" => 0xB2,
+        "MEDIA_PLAY_PAUSE" => 0xB3,
+        _ => {
+            if let Some(hex) = key.strip_prefix("0X") {
+                u16::from_str_radix(hex, 16).map_err(|_| format!("unknown key `{name}`"))?
+            } else {
+                key.parse::<u16>()
+                    .map_err(|_| format!("unknown key `{name}`"))?
+            }
+        }
+    };
+
+    if vk <= 0xFF {
+        Ok(vk)
+    } else {
+        Err(format!("key `{name}` is outside the virtual-key range"))
+    }
+}
+
+pub fn parse_config(contents: &str) -> Result<KeyMappings, String> {
+    let mut mappings = [None; 256];
+
+    for (index, raw_line) in contents.lines().enumerate() {
+        let Some((source, target)) =
+            mapping_fields(raw_line).map_err(|err| format!("line {}: {err}", index + 1))?
+        else {
+            continue;
+        };
+        let source_vk =
+            parse_key_name(source).map_err(|err| format!("line {}: {err}", index + 1))?;
+        let target_vk =
+            parse_key_name(target).map_err(|err| format!("line {}: {err}", index + 1))?;
+        mappings[source_vk as usize] = Some(target_vk);
+    }
+
+    Ok(mappings)
+}
+
+pub fn mapping_fields(raw_line: &str) -> Result<Option<(&str, &str)>, &'static str> {
+    let line = raw_line.split('#').next().unwrap_or_default().trim();
+    if line.is_empty() || (line.starts_with('[') && line.ends_with(']')) {
+        return Ok(None);
+    }
+    line.split_once('=')
+        .map(|(source, target)| Some((source.trim(), target.trim())))
+        .ok_or("expected `source = target`")
+}
+
+pub fn validate_mapping(source: &str, target: &str) -> Result<(), String> {
+    parse_key_name(source)?;
+    parse_key_name(target)?;
+    Ok(())
+}
+
+pub fn config_path() -> io::Result<PathBuf> {
+    let candidates = config_path_candidates();
+    for path in &candidates {
+        if path.try_exists()? {
+            return Ok(path.clone());
+        }
+    }
+    candidates.into_iter().next().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "could not locate the configuration directory",
+        )
+    })
+}
+
+pub fn read_config(path: &Path) -> io::Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(contents) => Ok(Some(contents)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+pub fn default_key_mappings() -> KeyMappings {
+    parse_config(DEFAULT_CONFIG_CONTENT).expect("built-in mappings must be valid")
+}
+
+pub fn load_config(path: &Path) -> Result<KeyMappings, String> {
+    let contents =
+        read_config(path).map_err(|err| format!("failed to read {}: {err}", path.display()))?;
+    if let Some(contents) = contents {
+        return parse_config(&contents)
+            .map_err(|err| format!("failed to parse {}: {err}", path.display()));
+    }
+
+    // Keep the example config when the executable directory is writable.
+    // A concurrent settings save must win over creating the example.
+    let _ = write_config_temp(path, DEFAULT_CONFIG_CONTENT)
+        .and_then(|temp| temp.persist_noclobber(path).map_err(|err| err.error));
+    Ok(default_key_mappings())
+}
+
+pub fn save_config(path: &Path, expected: Option<&str>, contents: &str) -> Result<(), String> {
+    parse_config(contents)?;
+    let lock_path = path.with_extension("conf.lock");
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(lock_path)
+        .map_err(|err| format!("could not open the configuration lock: {err}"))?;
+    lock.lock()
+        .map_err(|err| format!("could not lock the configuration: {err}"))?;
+
+    let current =
+        read_config(path).map_err(|err| format!("could not read current config: {err}"))?;
+    if current.as_deref() != expected {
+        return Err("The file has changed. Reopen Settings to load the current version.".into());
+    }
+
+    let temp = write_config_temp(path, contents)
+        .map_err(|err| format!("could not write the new config: {err}"))?;
+    let result = if expected.is_some() {
+        temp.persist(path)
+    } else {
+        temp.persist_noclobber(path)
+    };
+    result.map_err(|err| format!("could not replace {}: {}", path.display(), err.error))?;
+    Ok(())
+}
+
+fn write_config_temp(path: &Path, contents: &str) -> io::Result<tempfile::NamedTempFile> {
+    let directory = path.parent().filter(|dir| !dir.as_os_str().is_empty());
+    let mut temp = tempfile::NamedTempFile::new_in(directory.unwrap_or(Path::new(".")))?;
+    temp.write_all(contents.as_bytes())?;
+    temp.as_file().sync_all()?;
+    Ok(temp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_existing_config_syntax() {
+        let mappings = parse_config(
+            "# legacy\r\n[mappings]\r\n'j' = VK_DOWN # comment\r\n0x41 = f24\r\nj = Page-Up\r\n",
+        )
+        .unwrap();
+        assert_eq!(mappings[b'J' as usize], Some(0x21));
+        assert_eq!(mappings[b'A' as usize], Some(0x87));
+        assert_eq!(
+            parse_config(DEFAULT_CONFIG_CONTENT).unwrap(),
+            default_key_mappings()
+        );
+    }
+
+    #[test]
+    fn saves_only_valid_config_based_on_the_current_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(CONFIG_FILE_NAME);
+        save_config(&path, None, "j = down\n").unwrap();
+        assert!(save_config(&path, Some("j = down\n"), "j = unknown").is_err());
+        assert!(save_config(&path, None, "j = up").is_err());
+        assert_eq!(read_config(&path).unwrap().as_deref(), Some("j = down\n"));
+        save_config(&path, Some("j = down\n"), "j = up\n").unwrap();
+        assert_eq!(load_config(&path).unwrap()[b'J' as usize], Some(0x26));
+    }
+}

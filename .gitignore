@@ -3,3 +3,4 @@ capslock-plus.conf
 /assets/icons/*
 !/assets/icons/source/
 !/assets/icons/source/*.svg
+/capslock-plus.conf.lock
