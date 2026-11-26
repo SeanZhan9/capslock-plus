@@ -3,16 +3,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 const CONFIG_FILE_NAME: &str = "capslock-plus.conf";
-pub const DEFAULT_CONFIG_CONTENT: &str = "\
-# CapsLock Plus key mappings.
-# Each mapping is used while CapsLock is held: source = target
-
-[mappings]
-h = left
-j = down
-k = up
-l = right
-";
+pub const DEFAULT_CONFIG_CONTENT: &str = include_str!("../assets/default-capslock-plus.conf");
 
 pub type KeyMappings = [Option<u16>; 256];
 

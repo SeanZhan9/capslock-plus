@@ -2,6 +2,12 @@
 
 Capslock Plus 是一个 Windows 后台工具。按住 Caps Lock 时，它会按配置将按键映射为其他按键。轻按 Caps Lock 仍可切换大小写锁定。
 
+## 安装与使用
+
+在 Windows x64 上运行 `CapsLock-Plus-Setup-x64.exe`。安装程序将后台、设置窗口和默认配置部署到当前用户的 `%LOCALAPPDATA%\Programs\CapsLock Plus`，并在开始菜单添加两个启动入口。安装无需管理员权限。
+
+升级或卸载前，先关闭设置窗口，再从托盘选择 **Exit**。升级会保留安装目录里的 `capslock-plus.conf`。如需迁移便携版或旧电脑上的键位，退出程序后用自己的配置替换安装目录中的默认配置。可以从 Windows 的「已安装的应用」卸载，也可以运行安装目录里的 `uninstall.exe`。卸载会清理程序、快捷方式、配置锁文件和卸载记录。默认保留键位配置，勾选 **Also delete my key mapping configuration** 可一并删除。安装目录为空时会移除。
+
 ## 构建与运行
 
 在 Windows 上使用 Rust 1.91 或更新版本构建：
@@ -17,6 +23,19 @@ cargo build --locked --release --bins
 3. 回到托盘菜单，选择 **Reload Config** 使磁盘上的配置生效。如果新配置无法加载，后台会显示错误并继续使用上一次生效的映射。
 
 设置窗口也可以单独启动。关闭窗口后，后台继续运行。两个程序共用 `capslock-plus.conf`，优先查找 EXE 所在目录，其次查找当前工作目录。两个位置都没有配置时会使用默认映射（H、J、K、L 对应方向键）。已有配置可以继续使用。设置窗口也支持修正无法解析的配置文本。
+
+## 构建安装包
+
+安装 NSIS 3，在仓库根目录运行以下 PowerShell 命令。若 `makensis.exe` 尚未加入 PATH，可以使用它的完整路径。
+
+```powershell
+cargo build --locked --release --bins
+$payload = (Resolve-Path target/release).Path
+$output = Join-Path $PWD 'target/CapsLock-Plus-Setup-x64.exe'
+makensis.exe "/DPAYLOAD_DIR=$payload" "/DOUTPUT_FILE=$output" installer/windows.nsi
+```
+
+使用 Windows x64 的两个 EXE 作为输入。Linux 交叉打包时，使用 `makensis` 和 `-D` 参数，并将 `PAYLOAD_DIR` 指向 Windows 目标的发布目录。
 
 ## 开发检查
 
