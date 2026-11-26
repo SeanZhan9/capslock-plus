@@ -21,3 +21,7 @@ cargo build --locked --release --bins
 ## 开发检查
 
 运行 `cargo fmt --all -- --check` 检查格式。在 Windows 上，运行 `cargo test --locked` 执行测试。Linux 云环境可以运行 `cargo test --locked --lib --bin capslock-plus-settings` 验证配置读写和映射表逻辑。
+
+## 项目路线图
+
+后续目标和待验证事项见[项目路线图](ROADMAP.md)。
