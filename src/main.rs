@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::mem::size_of;
+use std::process::Command;
 use std::ptr::null_mut;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,6 +29,7 @@ use windows::core::{Error, PCWSTR, Result, w};
 const TRAY_ICON_ID: u32 = 1;
 const TRAY_RELOAD_CONFIG_ID: usize = 1001;
 const TRAY_EXIT_ID: usize = 1002;
+const TRAY_SETTINGS_ID: usize = 1003;
 const WM_TRAYICON: u32 = WM_APP + 1;
 static CAPS_HELD: AtomicBool = AtomicBool::new(false);
 static CAPS_USED_AS_MODIFIER: AtomicBool = AtomicBool::new(false);
@@ -40,6 +42,15 @@ fn load_key_mappings() -> std::result::Result<(), String> {
     *KEY_MAPPINGS
         .write()
         .map_err(|_| "failed to update key mappings")? = mappings;
+    Ok(())
+}
+
+fn open_settings() -> std::io::Result<()> {
+    let settings = std::env::current_exe()?.with_file_name("capslock-plus-settings.exe");
+    Command::new(settings)
+        .arg("--config")
+        .arg(config_path()?)
+        .spawn()?;
     Ok(())
 }
 
@@ -192,6 +203,7 @@ unsafe fn show_tray_menu(hwnd: HWND) {
         Err(_) => return,
     };
 
+    let _ = unsafe { AppendMenuW(menu, MF_STRING, TRAY_SETTINGS_ID, w!("Settings…")) };
     let _ = unsafe { AppendMenuW(menu, MF_STRING, TRAY_RELOAD_CONFIG_ID, w!("Reload Config")) };
     let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
     let _ = unsafe { AppendMenuW(menu, MF_STRING, TRAY_EXIT_ID, w!("Exit")) };
@@ -223,6 +235,14 @@ unsafe extern "system" fn window_proc(
         WM_COMMAND => {
             let command_id = (wparam.0 & 0xFFFF) as usize;
             match command_id {
+                TRAY_SETTINGS_ID => {
+                    if let Err(err) = open_settings() {
+                        unsafe {
+                            show_error_message(hwnd, &format!("Could not open Settings: {err}"))
+                        };
+                    }
+                    return LRESULT(0);
+                }
                 TRAY_RELOAD_CONFIG_ID => {
                     if let Err(err) = load_key_mappings() {
                         unsafe { show_error_message(hwnd, &err) };
