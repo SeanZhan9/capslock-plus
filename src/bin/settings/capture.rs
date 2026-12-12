@@ -1,4 +1,7 @@
-//! Capture a single virtual key before winit turns it into text or navigation.
+//! Record a source key or target shortcut before winit interprets it as text
+//! or navigation. The message hook only runs in the settings event loop.
+
+use capslock_plus::Modifier;
 
 #[cfg(windows)]
 use std::{cell::RefCell, collections::HashSet, rc::Rc};
@@ -18,11 +21,58 @@ use winit::platform::windows::EventLoopBuilderExtWindows;
 pub(super) struct Capture(Rc<RefCell<State>>);
 
 #[cfg(windows)]
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Column {
+    Source,
+    Target,
+}
+
+#[cfg(windows)]
 #[derive(Default)]
 struct State {
-    waiting: Option<egui::Context>,
-    captured: Option<u8>,
+    waiting: Option<(egui::Context, Column)>,
+    captured: Option<String>,
+    pending: Pending,
+    // Keep consuming repeats and releases even after the cell has been filled.
     held: HashSet<u8>,
+}
+
+#[derive(Default)]
+struct Pending {
+    modifiers: Vec<u8>,
+    standalone: Option<u8>,
+}
+
+impl Pending {
+    fn prefix(&self) -> String {
+        let mut prefix = String::new();
+        for family in Modifier::ALL {
+            if self
+                .modifiers
+                .iter()
+                .any(|&key| family.keys().contains(&u16::from(key)))
+            {
+                prefix.push_str(family.name());
+                prefix.push_str(" + ");
+            }
+        }
+        prefix
+    }
+
+    fn target(&mut self, key: u8, down: bool) -> Option<String> {
+        if !down {
+            self.modifiers.retain(|&held| held != key);
+            // Only a modifier pressed and released by itself is a single key.
+            // Releasing several modifiers without a main key keeps recording.
+            return (self.standalone == Some(key)).then(|| key_name(key));
+        }
+        if Modifier::from_key(u16::from(key)).is_some() {
+            self.standalone = self.modifiers.is_empty().then_some(key);
+            self.modifiers.push(key);
+            return None;
+        }
+        Some(self.prefix() + &key_name(key))
+    }
 }
 
 #[cfg(windows)]
@@ -60,27 +110,42 @@ impl Capture {
         })
     }
 
-    pub(super) fn begin(&self, context: &egui::Context) {
+    pub(super) fn begin(&self, context: &egui::Context, column: Column) {
         let mut state = self.0.borrow_mut();
         state.captured = None;
-        state.waiting = Some(context.clone());
+        state.pending = Pending::default();
+        state.waiting = Some((context.clone(), column));
     }
 
     pub(super) fn cancel(&self) {
         let mut state = self.0.borrow_mut();
         state.waiting = None;
         state.captured = None;
+        state.pending = Pending::default();
     }
 
     pub(super) fn take(&self) -> Option<String> {
-        self.0.borrow_mut().captured.take().map(key_name)
+        self.0.borrow_mut().captured.take()
+    }
+
+    pub(super) fn preview(&self) -> String {
+        let prefix = self.0.borrow().pending.prefix();
+        if prefix.is_empty() {
+            "请按键…".into()
+        } else {
+            prefix + "…"
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn event(&self, key: u8, down: bool) -> bool {
+        self.0.borrow_mut().handle(key, down, false)
     }
 
     #[cfg(test)]
     pub(super) fn press(&self, key: u8) -> bool {
-        let mut state = self.0.borrow_mut();
-        let captured = state.handle(key, true, false);
-        state.handle(key, false, false);
+        let captured = self.event(key, true);
+        self.event(key, false);
         captured
     }
 }
@@ -88,21 +153,29 @@ impl Capture {
 #[cfg(windows)]
 impl State {
     fn handle(&mut self, key: u8, down: bool, repeat: bool) -> bool {
-        if !down {
-            return self.held.remove(&key);
-        }
         // A held Enter or Space must not activate a button after the first frame.
-        if repeat {
+        if down && repeat {
             return self.waiting.is_some() || self.held.contains(&key);
         }
         // Release may have happened in another window.
-        self.held.remove(&key);
-        let Some(context) = self.waiting.take() else {
+        let was_held = self.held.remove(&key);
+        if !down && !was_held {
             return false;
+        }
+        let Some((context, column)) = &self.waiting else {
+            return !down && was_held;
         };
-        self.held.insert(key);
-        self.captured = Some(key);
+        if down {
+            self.held.insert(key);
+        }
+        self.captured = match column {
+            Column::Source => down.then(|| key_name(key)),
+            Column::Target => self.pending.target(key, down),
+        };
         context.request_repaint();
+        if self.captured.is_some() {
+            self.waiting = None;
+        }
         true
     }
 }
@@ -205,13 +278,58 @@ mod tests {
         assert_eq!(distinguish_modifier(0x25, 0x14B0001), 0x25);
     }
 
+    #[test]
+    fn pending_modifiers_wait_for_the_main_key_and_collapse_left_and_right() {
+        let mut pending = Pending::default();
+        assert_eq!(pending.target(0xA1, true), None);
+        assert_eq!(pending.target(0xA2, true), None);
+        assert_eq!(pending.target(0xA3, true), None);
+        assert_eq!(pending.prefix(), "Ctrl + Shift + ");
+        assert_eq!(pending.target(0xA2, false), None);
+        let chord = pending.target(0x25, true).unwrap();
+        assert_eq!(chord, "Ctrl + Shift + Left");
+        assert!(capslock_plus::validate_mapping("U", &chord).is_ok());
+    }
+
+    #[test]
+    fn releasing_multiple_modifiers_without_a_main_key_does_not_commit() {
+        let mut pending = Pending::default();
+        for (key, down) in [(0xA4, true), (0x5B, true), (0x5B, false), (0xA4, false)] {
+            assert_eq!(pending.target(key, down), None);
+        }
+        assert_eq!(pending.prefix(), "");
+        assert_eq!(pending.target(0xA3, true), None);
+        assert_eq!(pending.target(0xA3, false).as_deref(), Some("RCtrl"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn target_preview_cancellation_and_release_do_not_leak_into_another_cell() {
+        let capture = Capture::default();
+        let context = egui::Context::default();
+        capture.begin(&context, Column::Target);
+        assert!(capture.event(0xA2, true));
+        assert_eq!(capture.preview(), "Ctrl + …");
+        assert!(capture.take().is_none());
+        capture.cancel();
+        capture.begin(&context, Column::Target);
+        assert!(capture.event(0xA2, false));
+        assert!(capture.take().is_none());
+        assert!(capture.press(0x08));
+        assert_eq!(capture.take().as_deref(), Some("Backspace"));
+        capture.begin(&context, Column::Source);
+        assert!(capture.event(0xA2, true));
+        assert_eq!(capture.take().as_deref(), Some("LCtrl"));
+        assert!(capture.event(0xA2, false));
+    }
+
     #[cfg(windows)]
     #[test]
     fn captures_one_fresh_press_and_swallows_repeats_until_release() {
         let capture = Capture::default();
         let context = egui::Context::default();
         let press = |key, repeat| capture.0.borrow_mut().handle(key, true, repeat);
-        capture.begin(&context);
+        capture.begin(&context, Column::Target);
         assert!(press(0x0D, true));
         assert!(capture.take().is_none());
         assert!(press(0x08, false));
@@ -220,7 +338,7 @@ mod tests {
         assert!(press(0x08, true));
         assert!(capture.0.borrow_mut().handle(0x08, false, false));
         assert!(!press(0x08, false));
-        capture.begin(&context);
+        capture.begin(&context, Column::Source);
         capture.cancel();
         assert!(!press(b'H', false));
         assert!(capture.take().is_none());

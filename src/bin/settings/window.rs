@@ -5,7 +5,7 @@ use capslock_plus::{
 };
 use eframe::egui::{self, Color32, RichText};
 
-use super::capture::Capture;
+use super::capture::{Capture, Column};
 use super::editor::{Editor, Line, Mapping};
 
 pub fn run() -> eframe::Result {
@@ -88,36 +88,21 @@ struct Settings {
     recording: Option<(usize, Column)>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Column {
-    Source,
-    Target,
-}
-
 enum SaveMode {
     Apply,
     DiskOnly,
 }
 
-fn key_button(ui: &mut egui::Ui, width: f32, key: &str, active: bool) -> bool {
-    let label = if active {
-        "请按键…"
-    } else if key.is_empty() {
-        "点击录入"
-    } else {
-        key
-    };
-    let button = egui::Button::new(label).selected(active).truncate();
+fn key_button(ui: &mut egui::Ui, width: f32, key: &str, preview: Option<&str>) -> bool {
+    let label = preview.unwrap_or(if key.is_empty() { "点击录入" } else { key });
+    let button = egui::Button::new(label)
+        .selected(preview.is_some())
+        .truncate();
     let response = ui.add_sized([width, 30.0], button);
-    if active {
+    if preview.is_some() {
         response.scroll_to_me(None);
     }
-    let hint = if key.is_empty() {
-        "点击后按一个键"
-    } else {
-        key
-    };
-    response.on_hover_text(hint).clicked()
+    response.on_hover_text(label).clicked()
 }
 
 impl Settings {
@@ -213,14 +198,15 @@ impl Settings {
         });
         match &mut self.editor {
             Editor::Table(lines) => {
-                ui.label("按住 Caps Lock 并按下源键，即可发送对应的目标键。");
+                ui.label("按住 Caps Lock 再按源键，可发送单键或组合键。");
                 ui.add_space(6.0);
                 let mut next = self.recording;
                 egui::ScrollArea::vertical()
                     .id_salt("rows")
                     .max_height((ui.available_height() - 40.0).max(50.0))
                     .show(ui, |ui| {
-                        let width = ((ui.available_width() - 92.0) * 0.5).floor();
+                        let width = ui.available_width() - 92.0;
+                        let source_width = (width * 0.38).floor();
                         egui::Grid::new("mappings")
                             .striped(true)
                             .spacing([12.0, 8.0])
@@ -234,13 +220,14 @@ impl Settings {
                                     if row.removed {
                                         continue;
                                     }
-                                    for (column, key) in [
-                                        (Column::Source, &row.source),
-                                        (Column::Target, &row.target),
+                                    for (column, key, cell_width) in [
+                                        (Column::Source, &row.source, source_width),
+                                        (Column::Target, &row.target, width - source_width),
                                     ] {
                                         let cell = (index, column);
                                         let active = self.recording == Some(cell);
-                                        if key_button(ui, width, key, active) {
+                                        let preview = active.then(|| self.capture.preview());
+                                        if key_button(ui, cell_width, key, preview.as_deref()) {
                                             next = (!active).then_some(cell);
                                         }
                                     }
@@ -267,14 +254,14 @@ impl Settings {
                 if self.recording != next {
                     self.cancel_capture();
                     self.recording = next;
-                    if next.is_some() {
-                        self.capture.begin(ui.ctx());
+                    if let Some((_, column)) = next {
+                        self.capture.begin(ui.ctx(), column);
                     }
                     ui.ctx().request_repaint();
                 }
             }
             Editor::Text(contents) => {
-                ui.label("每行填写「源键 = 目标键」，例如 H = Backspace。");
+                ui.label("每行填写一条映射，例如 U = Ctrl + Left。");
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     if ui
                         .add(
@@ -312,17 +299,20 @@ impl Settings {
         egui::ScrollArea::vertical()
             .id_salt("status")
             .max_height(55.0)
-            .show(ui, |ui| match &self.status {
-                _ if self.recording.is_some() => {
-                    ui.label("请按一个键，Esc 和退格键也可录入。");
+            .show(ui, |ui| match (self.recording, &self.status) {
+                (Some((_, column)), _) => {
+                    ui.label(match column {
+                        Column::Source => "请按一个源键，无需按住 Caps Lock。",
+                        Column::Target => "请按目标键或组合键，例如按住 Ctrl 再按 ←。",
+                    });
                 }
-                Some(Ok(message)) => {
+                (None, Some(Ok(message))) => {
                     ui.colored_label(Color32::LIGHT_GREEN, *message);
                 }
-                Some(Err(err)) => {
+                (None, Some(Err(err))) => {
                     ui.colored_label(Color32::LIGHT_RED, err);
                 }
-                None => {
+                (None, None) => {
                     ui.label("点击键名录入。应用配置会自动保存并更新后台映射。");
                 }
             });

@@ -2,7 +2,7 @@ use super::*;
 
 // Drive just the egui model. Never send input to the Windows desktop.
 #[test]
-fn recording_a_row_handles_cancel_focus_loss_and_backspace() {
+fn recording_rows_handles_cancel_focus_loss_and_shortcuts() {
     use egui::{Event, Modifiers, PointerButton, RawInput};
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("capslock-plus.conf");
@@ -67,12 +67,42 @@ fn recording_a_row_handles_cancel_focus_loss_and_backspace() {
         std::fs::read_to_string(&path).unwrap(),
         "[mappings]\r\nH = Backspace\r\n"
     );
+
+    click(&mut draw, "添加映射");
+    assert!(capture.press(b'U'));
+    click(&mut draw, "点击录入");
+    assert!(capture.event(0xA2, true));
+    let frame = draw(vec![]);
+    assert!(frame.shapes.iter().any(|shape| matches!(&shape.shape,
+        egui::Shape::Text(text) if text.galley.text() == "Ctrl + …")));
+    assert!(capture.press(0x25));
+    assert!(capture.event(0xA2, false));
+    click(&mut draw, "Ctrl + Left");
+    assert!(capture.event(0xA0, true));
+    draw(vec![Event::WindowFocused(false)]);
+    assert!(capture.event(0xA0, false));
+    draw(vec![Event::WindowFocused(true)]);
+    click(&mut draw, "应用配置");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "[mappings]\r\nH = Backspace\r\nU = Ctrl + Left\r\n"
+    );
+    let saved = capslock_plus::load_config(&path).unwrap();
+    let shortcut = saved.mappings[b'U' as usize].unwrap();
+    assert_eq!(shortcut.key, 0x25);
+    assert!(shortcut.modifiers().eq([0x11]));
 }
 
 #[test]
 fn labels_fit_at_minimum_and_default_window_sizes() {
     let directory = tempfile::tempdir().unwrap();
-    let mut window = Window(Settings::open(directory.path().join("capslock-plus.conf")));
+    let path = directory.path().join("capslock-plus.conf");
+    std::fs::write(
+        &path,
+        "U = Ctrl + Shift + Left\nH = Backspace\nI = Up\nK = Down",
+    )
+    .unwrap();
+    let mut window = Window(Settings::open(path));
     let context = egui::Context::default();
     configure_ui(&context);
     for size in [egui::vec2(420.0, 360.0), egui::vec2(600.0, 500.0)] {
@@ -94,6 +124,7 @@ fn labels_fit_at_minimum_and_default_window_sizes() {
             "编辑文本",
             "源键",
             "目标键",
+            "Ctrl + Shift + Left",
             "移除",
             "添加映射",
             "应用配置",
