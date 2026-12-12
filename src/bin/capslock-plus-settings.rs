@@ -1,6 +1,10 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 #[cfg(any(windows, test))]
+#[path = "settings/capture.rs"]
+mod capture;
+
+#[cfg(any(windows, test))]
 #[path = "settings/editor.rs"]
 mod editor;
 

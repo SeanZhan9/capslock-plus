@@ -225,6 +225,7 @@ dependencies = [
  "resvg",
  "tempfile",
  "windows",
+ "winit",
  "winres",
 ]
 

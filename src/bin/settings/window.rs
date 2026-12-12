@@ -3,11 +3,16 @@ use std::path::PathBuf;
 use capslock_plus::{DEFAULT_CONFIG_CONTENT, config_path, parse_config, read_config, save_config};
 use eframe::egui::{self, Color32, RichText};
 
+use super::capture::Capture;
 use super::editor::{Editor, Line, Mapping};
 
 pub fn run() -> eframe::Result {
     let settings = settings_path().and_then(Settings::open);
     let options = eframe::NativeOptions {
+        event_loop_builder: settings
+            .as_ref()
+            .ok()
+            .map(|settings| settings.capture.hook()),
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([600.0, 500.0])
             .with_min_inner_size([420.0, 360.0]),
@@ -77,6 +82,14 @@ struct Settings {
     saved: Option<String>,
     editor: Editor,
     status: Option<Result<(), String>>,
+    capture: Capture,
+    recording: Option<(usize, Column)>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Column {
+    Source,
+    Target,
 }
 
 impl Settings {
@@ -91,6 +104,8 @@ impl Settings {
             saved,
             editor,
             status,
+            capture: Capture::default(),
+            recording: None,
         })
     }
 
@@ -102,15 +117,69 @@ impl Settings {
         Ok(())
     }
 
+    fn cancel_capture(&mut self) {
+        self.recording = None;
+        self.capture.cancel();
+    }
+
+    fn receive_key(&mut self, context: &egui::Context) {
+        let Some((index, column)) = self.recording else {
+            return;
+        };
+        if context.input(|input| {
+            !input.focused || input.events.contains(&egui::Event::WindowFocused(false))
+        }) {
+            self.cancel_capture();
+        } else if let Some(key) = self.capture.take() {
+            if let Editor::Table(lines) = &mut self.editor
+                && let Some(Line::Mapping(row)) = lines.get_mut(index)
+                && !row.removed
+            {
+                match column {
+                    Column::Source => row.source = key,
+                    Column::Target => row.target = key,
+                }
+                self.status = None;
+            }
+            self.cancel_capture();
+        }
+    }
+
+    fn switch_editor(&mut self) -> Result<(), String> {
+        self.cancel_capture();
+        self.editor = match &self.editor {
+            Editor::Table(_) => Editor::Text(self.editor.contents()?),
+            Editor::Text(contents) => {
+                parse_config(contents)?;
+                Editor::from_config(contents)
+            }
+        };
+        Ok(())
+    }
+
     fn editor_ui(&mut self, ui: &mut egui::Ui) {
-        ui.heading("按键映射");
-        ui.label("按住 Caps Lock 并按下源键，即可发送对应的目标键。");
-        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.heading("按键映射");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let toggle = match self.editor {
+                    Editor::Table(_) => "编辑文本",
+                    Editor::Text(_) => "返回映射表",
+                };
+                if ui.button(toggle).clicked() {
+                    self.status = self.switch_editor().err().map(Err);
+                }
+            });
+        });
         match &mut self.editor {
             Editor::Table(lines) => {
+                ui.label("按住 Caps Lock 并按下源键，即可发送对应的目标键。");
+                ui.add_space(6.0);
+                let mut next = self.recording;
                 egui::ScrollArea::vertical()
+                    .id_salt("rows")
                     .max_height((ui.available_height() - 40.0).max(50.0))
                     .show(ui, |ui| {
+                        let width = ((ui.available_width() - 92.0) * 0.5).floor();
                         egui::Grid::new("mappings")
                             .striped(true)
                             .spacing([12.0, 8.0])
@@ -124,20 +193,39 @@ impl Settings {
                                     if row.removed {
                                         continue;
                                     }
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut row.source)
-                                            .id_salt((index, "source"))
-                                            .hint_text("例如 H")
-                                            .desired_width(105.0),
-                                    );
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut row.target)
-                                            .id_salt((index, "target"))
-                                            .hint_text("例如 Left")
-                                            .desired_width(105.0),
-                                    );
+                                    for (column, key) in [
+                                        (Column::Source, &row.source),
+                                        (Column::Target, &row.target),
+                                    ] {
+                                        let cell = (index, column);
+                                        let active = self.recording == Some(cell);
+                                        let label = if active {
+                                            "请按键…"
+                                        } else if key.is_empty() {
+                                            "点击录入"
+                                        } else {
+                                            key
+                                        };
+                                        let button =
+                                            egui::Button::new(label).selected(active).truncate();
+                                        let response = ui
+                                            .add_sized([width, 30.0], button)
+                                            .on_hover_text(if key.is_empty() {
+                                                "点击后按一个键"
+                                            } else {
+                                                key
+                                            });
+                                        if active {
+                                            response.scroll_to_me(None);
+                                        }
+                                        if response.clicked() {
+                                            next = (!active).then_some(cell);
+                                        }
+                                    }
                                     if ui.button("移除").clicked() {
                                         row.removed = true;
+                                        next = None;
+                                        self.status = None;
                                     }
                                     ui.end_row();
                                 }
@@ -145,6 +233,8 @@ impl Settings {
                     });
 
                 if ui.button("添加映射").clicked() {
+                    next = Some((lines.len(), Column::Source));
+                    self.status = None;
                     lines.push(Line::Mapping(Mapping {
                         original: String::new(),
                         source: String::new(),
@@ -152,28 +242,48 @@ impl Settings {
                         removed: false,
                     }));
                 }
+                if self.recording != next {
+                    self.cancel_capture();
+                    self.recording = next;
+                    if next.is_some() {
+                        self.capture.begin(ui.ctx());
+                    }
+                    ui.ctx().request_repaint();
+                }
             }
             Editor::Text(contents) => {
-                ui.label("请修正下方的配置文本，保存后将返回映射表。");
+                ui.label("每行填写「源键 = 目标键」，例如 H = Backspace。");
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.add(
-                        egui::TextEdit::multiline(contents)
-                            .code_editor()
-                            .desired_width(f32::INFINITY),
-                    );
+                    if ui
+                        .add(
+                            egui::TextEdit::multiline(contents)
+                                .code_editor()
+                                .desired_width(f32::INFINITY),
+                        )
+                        .changed()
+                    {
+                        self.status = None;
+                    }
                 });
             }
         }
     }
 
     fn footer(&mut self, ui: &mut egui::Ui) {
-        if ui.button("保存更改").clicked() {
+        if self.recording.is_some() {
+            if ui.button("取消录入").clicked() {
+                self.cancel_capture();
+            }
+        } else if ui.button("保存更改").clicked() {
             self.status = Some(self.save());
         }
         egui::ScrollArea::vertical()
             .id_salt("status")
             .max_height(55.0)
             .show(ui, |ui| match &self.status {
+                _ if self.recording.is_some() => {
+                    ui.label("请按一个键，Esc 和退格键也可录入。");
+                }
                 Some(Ok(())) => {
                     ui.colored_label(
                         Color32::LIGHT_GREEN,
@@ -197,7 +307,14 @@ struct Window(Result<Settings, String>);
 
 impl eframe::App for Window {
     fn update(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
+        self.show(context);
+    }
+}
+
+impl Window {
+    fn show(&mut self, context: &egui::Context) {
         if let Ok(settings) = &mut self.0 {
+            settings.receive_key(context);
             egui::TopBottomPanel::bottom("actions")
                 .frame(
                     egui::Frame::side_top_panel(&context.style())
@@ -220,6 +337,53 @@ impl eframe::App for Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn labels_fit_at_minimum_and_default_window_sizes() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut window = Window(Settings::open(directory.path().join("capslock-plus.conf")));
+        let context = egui::Context::default();
+        configure_ui(&context);
+        for size in [egui::vec2(420.0, 360.0), egui::vec2(600.0, 500.0)] {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let draw = |window: &mut Window| {
+                context.run(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ctx| window.show(ctx),
+                )
+            };
+            // Panels and grids measure the content on the first frame.
+            draw(&mut window);
+            let frame = draw(&mut window);
+            for label in [
+                "按键映射",
+                "编辑文本",
+                "源键",
+                "目标键",
+                "移除",
+                "添加映射",
+                "保存更改",
+            ] {
+                assert!(
+                    frame.shapes.iter().any(|shape| {
+                        let egui::Shape::Text(text) = &shape.shape else {
+                            return false;
+                        };
+                        let bounds = text.galley.rect.translate(text.pos.to_vec2());
+                        text.galley.text() == label
+                            && screen
+                                .intersect(shape.clip_rect)
+                                .expand(1.0)
+                                .contains_rect(bounds)
+                    }),
+                    "label {label} clipped at {size:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn windows_fonts_cover_settings_and_config_comments() {
