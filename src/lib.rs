@@ -5,11 +5,13 @@ use std::sync::LazyLock;
 
 #[cfg(windows)]
 pub mod reload;
+mod shortcut;
+pub use shortcut::{Modifier, Shortcut};
 
 const CONFIG_FILE_NAME: &str = "capslock-plus.conf";
 pub const DEFAULT_CONFIG_CONTENT: &str = include_str!("../assets/default-capslock-plus.conf");
 
-pub type KeyMappings = [Option<u16>; 256];
+pub type KeyMappings = [Option<Shortcut>; 256];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -117,7 +119,7 @@ fn parse_key_name(name: &str) -> std::result::Result<u16, String> {
         "HOME" => 0x24,
         "INSERT" | "INS" => 0x2D,
         "DELETE" | "DEL" => 0x2E,
-        "LWIN" | "LEFT_WIN" => 0x5B,
+        "WIN" | "LWIN" | "LEFT_WIN" => 0x5B,
         "RWIN" | "RIGHT_WIN" => 0x5C,
         "APPS" => 0x5D,
         "NUMPAD0" => 0x60,
@@ -185,11 +187,9 @@ fn parse_with_tray(contents: &str, mut tray: TrayText) -> Result<Config, String>
                 .map_err(|err| format!("第 {} 行，{err}", index + 1))?;
             continue;
         }
-        let source_vk = parse_key_name(source)
-            .map_err(|err| format!("第 {} 行，源键有误，{err}", index + 1))?;
-        let target_vk = parse_key_name(target)
-            .map_err(|err| format!("第 {} 行，目标键有误，{err}", index + 1))?;
-        mappings[source_vk as usize] = Some(target_vk);
+        let (key, shortcut) =
+            parse_mapping(source, target).map_err(|err| format!("第 {} 行，{err}", index + 1))?;
+        mappings[key as usize] = Some(shortcut);
     }
 
     Ok(Config { mappings, tray })
@@ -209,10 +209,17 @@ fn config_fields(raw_line: &str) -> Result<Option<(&str, &str)>, &'static str> {
         .ok_or("请使用「源键 = 目标键」格式")
 }
 
+fn parse_mapping(source: &str, target: &str) -> Result<(u16, Shortcut), String> {
+    if source.contains('+') {
+        return Err("源键只需填写一个键，程序会自动加上 Caps Lock".into());
+    }
+    let source = parse_key_name(source).map_err(|err| format!("源键有误，{err}"))?;
+    let target = Shortcut::parse(target).map_err(|err| format!("目标键有误，{err}"))?;
+    Ok((source, target))
+}
+
 pub fn validate_mapping(source: &str, target: &str) -> Result<(), String> {
-    parse_key_name(source).map_err(|err| format!("源键有误，{err}"))?;
-    parse_key_name(target).map_err(|err| format!("目标键有误，{err}"))?;
-    Ok(())
+    parse_mapping(source, target).map(|_| ())
 }
 
 pub fn config_path() -> io::Result<PathBuf> {
@@ -330,10 +337,10 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join(CONFIG_FILE_NAME);
         let mut expected = [None; 256];
-        expected[b'I' as usize] = Some(0x26);
-        expected[b'K' as usize] = Some(0x28);
-        expected[b'J' as usize] = Some(0x25);
-        expected[b'L' as usize] = Some(0x27);
+        expected[b'I' as usize] = Some(Shortcut::single(0x26));
+        expected[b'K' as usize] = Some(Shortcut::single(0x28));
+        expected[b'J' as usize] = Some(Shortcut::single(0x25));
+        expected[b'L' as usize] = Some(Shortcut::single(0x27));
         assert_eq!(load_config(&path).unwrap().mappings, expected);
         assert_eq!(fs::read_to_string(&path).unwrap(), DEFAULT_CONFIG_CONTENT);
 
@@ -349,8 +356,8 @@ mod tests {
             "# legacy\r\n[mappings]\r\n'j' = VK_DOWN # comment\r\n0x41 = f24\r\nj = Page-Up\r\n",
         )
         .unwrap();
-        assert_eq!(config.mappings[b'J' as usize], Some(0x21));
-        assert_eq!(config.mappings[b'A' as usize], Some(0x87));
+        assert_eq!(config.mappings[b'J' as usize], Some(Shortcut::single(0x21)));
+        assert_eq!(config.mappings[b'A' as usize], Some(Shortcut::single(0x87)));
         assert_eq!(
             parse_config(DEFAULT_CONFIG_CONTENT).unwrap(),
             *DEFAULT_CONFIG
@@ -368,7 +375,7 @@ mod tests {
         save_config(&path, Some("j = down\n"), "j = up\n").unwrap();
         assert_eq!(
             load_config(&path).unwrap().mappings[b'J' as usize],
-            Some(0x26)
+            Some(Shortcut::single(0x26))
         );
     }
 }

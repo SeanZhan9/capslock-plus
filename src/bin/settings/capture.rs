@@ -184,7 +184,11 @@ mod tests {
             let mappings = capslock_plus::parse_config(&format!("{name} = {name}"))
                 .unwrap()
                 .mappings;
-            assert_eq!(mappings[key as usize], Some(u16::from(key)), "{name}");
+            assert_eq!(
+                mappings[key as usize],
+                Some(capslock_plus::Shortcut::single(u16::from(key))),
+                "{name}"
+            );
         }
         assert_eq!(key_name(b'H'), "H");
         assert_eq!(key_name(0x08), "Backspace");

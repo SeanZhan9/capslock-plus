@@ -1,4 +1,5 @@
-use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_CAPITAL};
+use capslock_plus::Shortcut;
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_CAPITAL;
 use windows::Win32::UI::WindowsAndMessaging::{
     KBDLLHOOKSTRUCT, LLKHF_INJECTED, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
@@ -29,7 +30,7 @@ enum Caps {
 pub(super) enum Action {
     Pass,
     Block,
-    Tap(VIRTUAL_KEY),
+    Tap(Shortcut),
 }
 
 impl Keyboard {
@@ -37,7 +38,7 @@ impl Keyboard {
         &mut self,
         message: u32,
         event: &KBDLLHOOKSTRUCT,
-        lookup: impl FnOnce(u32) -> Option<VIRTUAL_KEY>,
+        lookup: impl FnOnce(u32) -> Option<Shortcut>,
     ) -> Action {
         if (event.flags & LLKHF_INJECTED).0 != 0 {
             return Action::Pass;
@@ -54,7 +55,7 @@ impl Keyboard {
                     self.caps = Caps::Held;
                 }
             } else if matches!(std::mem::take(&mut self.caps), Caps::Held) {
-                return Action::Tap(VK_CAPITAL);
+                return Action::Tap(Shortcut::single(VK_CAPITAL.0));
             }
             return Action::Block;
         }
@@ -85,7 +86,8 @@ mod tests {
     use super::*;
     use capslock_plus::{DEFAULT_CONFIG, KeyMappings, parse_config};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        VK_BACK, VK_DOWN, VK_H, VK_I, VK_J, VK_K, VK_L, VK_LCONTROL, VK_LEFT, VK_RIGHT, VK_UP,
+        VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DOWN, VK_H, VK_I, VK_J, VK_K, VK_L, VK_LCONTROL,
+        VK_LEFT, VK_RIGHT, VK_U, VK_UP,
     };
 
     fn keyboard(mappings: KeyMappings) -> impl FnMut(u32, VIRTUAL_KEY) -> Action {
@@ -95,8 +97,25 @@ mod tests {
                 vkCode: u32::from(key.0),
                 ..Default::default()
             };
-            keyboard.handle(message, &event, |vk| mappings[vk as usize].map(VIRTUAL_KEY))
+            keyboard.handle(message, &event, |vk| mappings[vk as usize])
         }
+    }
+
+    #[test]
+    fn caps_u_repeats_the_whole_shortcut_until_caps_is_released() {
+        let mut key = keyboard(parse_config("U = Ctrl + Left").unwrap().mappings);
+        assert_eq!(key(WM_KEYDOWN, VK_CAPITAL), Action::Block);
+        for _ in 0..3 {
+            let Action::Tap(shortcut) = key(WM_KEYDOWN, VK_U) else {
+                panic!("expected Ctrl + Left");
+            };
+            assert_eq!(shortcut.key, VK_LEFT.0);
+            assert!(shortcut.modifiers().eq([VK_CONTROL.0]));
+        }
+        assert_eq!(key(WM_KEYUP, VK_CAPITAL), Action::Block);
+        assert_eq!(key(WM_KEYDOWN, VK_U), Action::Block);
+        assert_eq!(key(WM_KEYUP, VK_U), Action::Block);
+        assert_eq!(key(WM_KEYDOWN, VK_U), Action::Pass);
     }
 
     #[test]
@@ -105,7 +124,10 @@ mod tests {
         assert_eq!(key(WM_KEYDOWN, VK_H), Action::Pass);
         assert_eq!(key(WM_KEYUP, VK_H), Action::Pass);
         assert_eq!(key(WM_KEYDOWN, VK_CAPITAL), Action::Block);
-        assert_eq!(key(WM_KEYDOWN, VK_H), Action::Tap(VK_BACK));
+        assert_eq!(
+            key(WM_KEYDOWN, VK_H),
+            Action::Tap(Shortcut::single(VK_BACK.0))
+        );
         assert_eq!(key(WM_KEYUP, VK_H), Action::Block);
         assert_eq!(key(WM_KEYDOWN, VK_CAPITAL), Action::Block);
         assert_eq!(key(WM_KEYUP, VK_CAPITAL), Action::Block);
@@ -119,7 +141,10 @@ mod tests {
         assert_eq!(key(WM_KEYDOWN, VK_CAPITAL), Action::Block);
         assert_eq!(key(WM_KEYDOWN, VK_LCONTROL), Action::Pass);
         assert_eq!(key(WM_KEYUP, VK_LCONTROL), Action::Pass);
-        assert_eq!(key(WM_KEYDOWN, VK_LCONTROL), Action::Tap(VK_BACK));
+        assert_eq!(
+            key(WM_KEYDOWN, VK_LCONTROL),
+            Action::Tap(Shortcut::single(VK_BACK.0))
+        );
         assert_eq!(key(WM_KEYUP, VK_CAPITAL), Action::Block);
         assert_eq!(key(WM_KEYDOWN, VK_LCONTROL), Action::Block);
         assert_eq!(key(WM_KEYUP, VK_LCONTROL), Action::Block);
@@ -143,18 +168,18 @@ mod tests {
         };
         assert_eq!(keyboard.handle(WM_KEYDOWN, &caps, |_| None), Action::Block);
         assert_eq!(
-            keyboard.handle(WM_KEYDOWN, &h, |_| Some(VK_BACK)),
-            Action::Tap(VK_BACK)
+            keyboard.handle(WM_KEYDOWN, &h, |_| Some(Shortcut::single(VK_BACK.0))),
+            Action::Tap(Shortcut::single(VK_BACK.0))
         );
         assert_eq!(keyboard.handle(WM_KEYUP, &injected, |_| None), Action::Pass);
         assert_eq!(
             keyboard.handle(WM_KEYDOWN, &h, |_| None),
-            Action::Tap(VK_BACK)
+            Action::Tap(Shortcut::single(VK_BACK.0))
         );
         assert_eq!(keyboard.handle(WM_KEYUP, &h, |_| None), Action::Block);
         assert_eq!(keyboard.handle(WM_KEYDOWN, &h, |_| None), Action::Pass);
         assert_eq!(
-            keyboard.handle(WM_KEYUP, &h, |_| Some(VK_BACK)),
+            keyboard.handle(WM_KEYUP, &h, |_| Some(Shortcut::single(VK_BACK.0))),
             Action::Pass
         );
     }
@@ -169,7 +194,10 @@ mod tests {
             (VK_J, VK_LEFT),
             (VK_L, VK_RIGHT),
         ] {
-            assert_eq!(key(WM_KEYDOWN, source), Action::Tap(target));
+            assert_eq!(
+                key(WM_KEYDOWN, source),
+                Action::Tap(Shortcut::single(target.0))
+            );
             assert_eq!(key(WM_KEYUP, source), Action::Block);
         }
         assert_eq!(key(WM_KEYUP, VK_CAPITAL), Action::Block);
@@ -193,7 +221,10 @@ mod tests {
         assert_eq!(key(WM_KEYDOWN, &caps), Action::Block);
         assert_eq!(key(WM_KEYDOWN, &injected), Action::Pass);
         assert_eq!(key(WM_KEYUP, &injected), Action::Pass);
-        assert_eq!(key(WM_KEYUP, &caps), Action::Tap(VK_CAPITAL));
+        assert_eq!(
+            key(WM_KEYUP, &caps),
+            Action::Tap(Shortcut::single(VK_CAPITAL.0))
+        );
         assert_eq!(key(WM_KEYUP, &caps), Action::Block);
     }
 }

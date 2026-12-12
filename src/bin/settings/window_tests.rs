@@ -150,8 +150,14 @@ fn old_settings_can_be_edited_saved_and_reloaded() {
         "[mappings]\r\n'h' = Backspace # 旧键位\r\nj=DOWN"
     );
     let mappings = capslock_plus::load_config(&path).unwrap().mappings;
-    assert_eq!(mappings[b'H' as usize], Some(8));
-    assert_eq!(mappings[b'J' as usize], Some(0x28));
+    assert_eq!(
+        mappings[b'H' as usize],
+        Some(capslock_plus::Shortcut::single(8))
+    );
+    assert_eq!(
+        mappings[b'J' as usize],
+        Some(capslock_plus::Shortcut::single(0x28))
+    );
 }
 
 #[test]

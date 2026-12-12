@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod keyboard;
+mod output;
 #[cfg(test)]
 mod reload_tests;
 
@@ -12,12 +13,10 @@ use std::process::Command;
 use std::ptr::null_mut;
 use std::sync::{LazyLock, OnceLock, RwLock};
 
-use capslock_plus::{Config, DEFAULT_CONFIG, config_path, load_config, reload};
+use capslock_plus::{Config, DEFAULT_CONFIG, Shortcut, config_path, load_config, reload};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY,
-};
+
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
     Shell_NotifyIconW,
@@ -70,12 +69,12 @@ fn open_settings() -> std::io::Result<()> {
     Ok(())
 }
 
-fn map_configured_key(vk: u32) -> Option<VIRTUAL_KEY> {
+fn map_configured_key(vk: u32) -> Option<Shortcut> {
     if vk > 0xFF {
         return None;
     }
 
-    ACTIVE_CONFIG.read().ok()?.mappings[vk as usize].map(VIRTUAL_KEY)
+    ACTIVE_CONFIG.read().ok()?.mappings[vk as usize]
 }
 
 fn wide_null(text: &str) -> Vec<u16> {
@@ -95,39 +94,6 @@ unsafe fn show_error_message(hwnd: HWND, message: &str) {
     };
 }
 
-fn send_key_tap(vk: VIRTUAL_KEY) {
-    unsafe {
-        let inputs = [
-            INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: vk,
-                        wScan: 0,
-                        dwFlags: Default::default(),
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
-            },
-            INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: vk,
-                        wScan: 0,
-                        dwFlags: KEYEVENTF_KEYUP,
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
-            },
-        ];
-
-        let _ = SendInput(&inputs, size_of::<INPUT>() as i32);
-    }
-}
-
 unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let kb = unsafe { *(lparam.0 as *const KBDLLHOOKSTRUCT) };
@@ -136,8 +102,8 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         let action =
             KEYBOARD.with_borrow_mut(|keys| keys.handle(wparam.0 as u32, &kb, map_configured_key));
         match action {
-            Action::Tap(vk) => {
-                send_key_tap(vk);
+            Action::Tap(shortcut) => {
+                output::send(shortcut);
                 return LRESULT(1);
             }
             Action::Block => return LRESULT(1),
