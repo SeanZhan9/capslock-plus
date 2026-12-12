@@ -6,7 +6,7 @@ Capslock Plus 是一个 Windows 后台工具。按住 Caps Lock 时，它会按�
 
 在 Windows x64 上运行 `CapsLock-Plus-Setup-x64.exe`。安装程序将后台、设置窗口和默认配置部署到当前用户的 `%LOCALAPPDATA%\Programs\CapsLock Plus`，并在开始菜单添加两个启动入口。安装无需管理员权限。
 
-升级或卸载前，先关闭设置窗口，再从托盘选择 **Exit**。升级会保留安装目录里的 `capslock-plus.conf`。如需迁移便携版或旧电脑上的键位，退出程序后用自己的配置替换安装目录中的默认配置。可以从 Windows 的「已安装的应用」卸载，也可以运行安装目录里的 `uninstall.exe`。卸载会清理程序、快捷方式、配置锁文件和卸载记录。默认保留键位配置，勾选 **Also delete my key mapping configuration** 可一并删除。安装目录为空时会移除。
+升级或卸载前，先关闭设置窗口，再从托盘选择 **退出**。升级会保留安装目录里的 `capslock-plus.conf`。如需迁移便携版或旧电脑上的键位，退出程序后用自己的配置替换安装目录中的默认配置。可以从 Windows 的「已安装的应用」卸载，也可以运行安装目录里的 `uninstall.exe`。卸载会清理程序、快捷方式、配置锁文件和卸载记录。默认保留键位配置，勾选 **Also delete my key mapping configuration** 可一并删除。安装目录为空时会移除。
 
 ## 构建与运行
 
@@ -18,9 +18,9 @@ cargo build --locked --release --bins
 
 将 `target/release` 中的 `capslock-plus.exe` 和 `capslock-plus-settings.exe` 放在同一目录，然后启动 `capslock-plus.exe`。
 
-1. 右键单击托盘图标，选择 **Settings…**。
-2. 添加、修改或移除映射，然后选择 **Save changes**。
-3. 回到托盘菜单，选择 **Reload Config** 使磁盘上的配置生效。如果新配置无法加载，后台会显示错误并继续使用上一次生效的映射。
+1. 右键单击托盘图标，选择 **设置…**。
+2. 添加、修改或移除映射，然后选择 **保存更改**。
+3. 回到托盘菜单，选择 **重新加载配置** 使磁盘上的配置生效。如果新配置无法加载，后台会显示错误并继续使用上一次生效的映射。
 
 设置窗口也可以单独启动。关闭窗口后，后台继续运行。两个程序共用 `capslock-plus.conf`，优先查找 EXE 所在目录，其次查找当前工作目录。新安装或两个位置都没有配置时，按住 Caps Lock，I、K、J、L 分别对应上、下、左、右。升级保留已有配置。设置窗口也支持修正无法解析的配置文本。
 

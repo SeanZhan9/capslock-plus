@@ -64,7 +64,7 @@ impl Editor {
             };
             row_number += 1;
             validate_mapping(&row.source, &row.target)
-                .map_err(|err| format!("Mapping {row_number}: {err}"))?;
+                .map_err(|err| format!("第 {row_number} 条映射，{err}"))?;
             if mapping_fields(&row.original) == Ok(Some((&row.source, &row.target))) {
                 contents.push_str(&row.original);
                 continue;

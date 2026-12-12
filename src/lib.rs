@@ -34,6 +34,9 @@ fn parse_key_name(name: &str) -> std::result::Result<u16, String> {
         .to_ascii_uppercase()
         .replace(['-', ' '], "_");
     let key = normalized.strip_prefix("VK_").unwrap_or(&normalized);
+    if key.is_empty() {
+        return Err("请填写键名".into());
+    }
 
     if key.len() == 1 {
         let byte = key.as_bytes()[0];
@@ -42,12 +45,11 @@ fn parse_key_name(name: &str) -> std::result::Result<u16, String> {
         }
     }
 
-    if let Some(number) = key.strip_prefix('F') {
-        if let Ok(number) = number.parse::<u16>() {
-            if (1..=24).contains(&number) {
-                return Ok(111 + number);
-            }
-        }
+    if let Some(number) = key.strip_prefix('F')
+        && let Ok(number) = number.parse::<u16>()
+        && (1..=24).contains(&number)
+    {
+        return Ok(111 + number);
     }
 
     let vk = match key {
@@ -100,10 +102,10 @@ fn parse_key_name(name: &str) -> std::result::Result<u16, String> {
         "MEDIA_PLAY_PAUSE" => 0xB3,
         _ => {
             if let Some(hex) = key.strip_prefix("0X") {
-                u16::from_str_radix(hex, 16).map_err(|_| format!("unknown key `{name}`"))?
+                u16::from_str_radix(hex, 16).map_err(|_| format!("无法识别键名「{name}」"))?
             } else {
                 key.parse::<u16>()
-                    .map_err(|_| format!("unknown key `{name}`"))?
+                    .map_err(|_| format!("无法识别键名「{name}」"))?
             }
         }
     };
@@ -111,7 +113,7 @@ fn parse_key_name(name: &str) -> std::result::Result<u16, String> {
     if vk <= 0xFF {
         Ok(vk)
     } else {
-        Err(format!("key `{name}` is outside the virtual-key range"))
+        Err(format!("「{name}」超出了虚拟键码范围（0 到 255）"))
     }
 }
 
@@ -120,14 +122,14 @@ pub fn parse_config(contents: &str) -> Result<KeyMappings, String> {
 
     for (index, raw_line) in contents.lines().enumerate() {
         let Some((source, target)) =
-            mapping_fields(raw_line).map_err(|err| format!("line {}: {err}", index + 1))?
+            mapping_fields(raw_line).map_err(|err| format!("第 {} 行，{err}", index + 1))?
         else {
             continue;
         };
-        let source_vk =
-            parse_key_name(source).map_err(|err| format!("line {}: {err}", index + 1))?;
-        let target_vk =
-            parse_key_name(target).map_err(|err| format!("line {}: {err}", index + 1))?;
+        let source_vk = parse_key_name(source)
+            .map_err(|err| format!("第 {} 行，源键有误，{err}", index + 1))?;
+        let target_vk = parse_key_name(target)
+            .map_err(|err| format!("第 {} 行，目标键有误，{err}", index + 1))?;
         mappings[source_vk as usize] = Some(target_vk);
     }
 
@@ -141,12 +143,12 @@ pub fn mapping_fields(raw_line: &str) -> Result<Option<(&str, &str)>, &'static s
     }
     line.split_once('=')
         .map(|(source, target)| Some((source.trim(), target.trim())))
-        .ok_or("expected `source = target`")
+        .ok_or("请使用「源键 = 目标键」格式")
 }
 
 pub fn validate_mapping(source: &str, target: &str) -> Result<(), String> {
-    parse_key_name(source)?;
-    parse_key_name(target)?;
+    parse_key_name(source).map_err(|err| format!("源键有误，{err}"))?;
+    parse_key_name(target).map_err(|err| format!("目标键有误，{err}"))?;
     Ok(())
 }
 
@@ -157,12 +159,10 @@ pub fn config_path() -> io::Result<PathBuf> {
             return Ok(path.clone());
         }
     }
-    candidates.into_iter().next().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            "could not locate the configuration directory",
-        )
-    })
+    candidates
+        .into_iter()
+        .next()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "找不到配置文件目录"))
 }
 
 pub fn read_config(path: &Path) -> io::Result<Option<String>> {
@@ -179,10 +179,10 @@ pub fn default_key_mappings() -> KeyMappings {
 
 pub fn load_config(path: &Path) -> Result<KeyMappings, String> {
     let contents =
-        read_config(path).map_err(|err| format!("failed to read {}: {err}", path.display()))?;
+        read_config(path).map_err(|err| format!("无法读取 {}，{err}", path.display()))?;
     if let Some(contents) = contents {
         return parse_config(&contents)
-            .map_err(|err| format!("failed to parse {}: {err}", path.display()));
+            .map_err(|err| format!("无法解析 {}，{err}", path.display()));
     }
 
     // Keep the example config when the executable directory is writable.
@@ -200,24 +200,22 @@ pub fn save_config(path: &Path, expected: Option<&str>, contents: &str) -> Resul
         .write(true)
         .truncate(false)
         .open(lock_path)
-        .map_err(|err| format!("could not open the configuration lock: {err}"))?;
+        .map_err(|err| format!("无法打开配置锁文件，{err}"))?;
     lock.lock()
-        .map_err(|err| format!("could not lock the configuration: {err}"))?;
+        .map_err(|err| format!("无法锁定配置文件，{err}"))?;
 
-    let current =
-        read_config(path).map_err(|err| format!("could not read current config: {err}"))?;
+    let current = read_config(path).map_err(|err| format!("无法读取当前配置，{err}"))?;
     if current.as_deref() != expected {
-        return Err("The file has changed. Reopen Settings to load the current version.".into());
+        return Err("配置文件已被修改。请重新打开设置，加载最新版本。".into());
     }
 
-    let temp = write_config_temp(path, contents)
-        .map_err(|err| format!("could not write the new config: {err}"))?;
+    let temp = write_config_temp(path, contents).map_err(|err| format!("无法写入新配置，{err}"))?;
     let result = if expected.is_some() {
         temp.persist(path)
     } else {
         temp.persist_noclobber(path)
     };
-    result.map_err(|err| format!("could not replace {}: {}", path.display(), err.error))?;
+    result.map_err(|err| format!("无法替换 {}，{}", path.display(), err.error))?;
     Ok(())
 }
 
@@ -232,6 +230,20 @@ fn write_config_temp(path: &Path, contents: &str) -> io::Result<tempfile::NamedT
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reports_invalid_config_in_chinese_with_line_numbers() {
+        assert_eq!(
+            parse_config("# comment\nh = wrong").unwrap_err(),
+            "第 2 行，目标键有误，无法识别键名「wrong」"
+        );
+        assert!(parse_config("x").unwrap_err().contains("源键 = 目标键"));
+        assert!(
+            parse_config("256 = Up")
+                .unwrap_err()
+                .contains("虚拟键码范围")
+        );
+    }
 
     #[test]
     fn missing_config_uses_the_installer_defaults_without_replacing_legacy_mappings() {

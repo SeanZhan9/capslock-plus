@@ -37,11 +37,9 @@ static KEY_MAPPINGS: RwLock<KeyMappings> = RwLock::new([None; 256]);
 static mut KEYBOARD_HOOK: HHOOK = HHOOK(null_mut());
 
 fn load_key_mappings() -> std::result::Result<(), String> {
-    let path = config_path().map_err(|err| err.to_string())?;
+    let path = config_path().map_err(|err| format!("找不到配置文件路径，{err}"))?;
     let mappings = load_config(&path)?;
-    *KEY_MAPPINGS
-        .write()
-        .map_err(|_| "failed to update key mappings")? = mappings;
+    *KEY_MAPPINGS.write().map_err(|_| "无法更新按键映射")? = mappings;
     Ok(())
 }
 
@@ -203,10 +201,11 @@ unsafe fn show_tray_menu(hwnd: HWND) {
         Err(_) => return,
     };
 
-    let _ = unsafe { AppendMenuW(menu, MF_STRING, TRAY_SETTINGS_ID, w!("Settings…")) };
-    let _ = unsafe { AppendMenuW(menu, MF_STRING, TRAY_RELOAD_CONFIG_ID, w!("Reload Config")) };
+    let _ = unsafe { AppendMenuW(menu, MF_STRING, TRAY_SETTINGS_ID, w!("设置…")) };
+    let _ =
+        unsafe { AppendMenuW(menu, MF_STRING, TRAY_RELOAD_CONFIG_ID, w!("重新加载配置")) };
     let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
-    let _ = unsafe { AppendMenuW(menu, MF_STRING, TRAY_EXIT_ID, w!("Exit")) };
+    let _ = unsafe { AppendMenuW(menu, MF_STRING, TRAY_EXIT_ID, w!("退出")) };
 
     let mut pt = POINT::default();
     let _ = unsafe { GetCursorPos(&mut pt) };
@@ -237,15 +236,15 @@ unsafe extern "system" fn window_proc(
             match command_id {
                 TRAY_SETTINGS_ID => {
                     if let Err(err) = open_settings() {
-                        unsafe {
-                            show_error_message(hwnd, &format!("Could not open Settings: {err}"))
-                        };
+                        unsafe { show_error_message(hwnd, &format!("无法打开设置，{err}")) };
                     }
                     return LRESULT(0);
                 }
                 TRAY_RELOAD_CONFIG_ID => {
                     if let Err(err) = load_key_mappings() {
-                        unsafe { show_error_message(hwnd, &err) };
+                        unsafe {
+                            show_error_message(hwnd, &format!("{err}\n\n仍使用上一次生效的映射。"))
+                        };
                     }
                     return LRESULT(0);
                 }
@@ -279,7 +278,7 @@ fn main() -> Result<()> {
         if let Err(err) = load_key_mappings() {
             show_error_message(
                 HWND(null_mut()),
-                &format!("{err}\n\nUsing the built-in default mappings."),
+                &format!("{err}\n\n已使用内置的默认映射。"),
             );
             let _ = KEY_MAPPINGS
                 .write()

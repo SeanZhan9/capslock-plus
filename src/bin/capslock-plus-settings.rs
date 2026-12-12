@@ -15,5 +15,5 @@ fn main() -> eframe::Result {
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("CapsLock Plus Settings requires Windows.");
+    eprintln!("CapsLock Plus 设置仅支持 Windows。");
 }

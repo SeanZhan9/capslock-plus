@@ -46,7 +46,7 @@ FunctionEnd
   ${If} ${FileExists} "$INSTDIR\${Executable}"
     System::Call 'kernel32::CreateFileW(w "$INSTDIR\${Executable}", i 0x40000000, i 7, p 0, i 3, i 0, p 0) p .r0'
     ${If} $0 == -1
-      MessageBox MB_OK|MB_ICONSTOP "Close the CapsLock Plus settings window and choose Exit in the tray menu, then try again." /SD IDOK
+      MessageBox MB_OK|MB_ICONSTOP "Close the CapsLock Plus settings window and exit the program from the tray menu, then try again." /SD IDOK
       SetErrorLevel 1
       Abort
     ${EndIf}
