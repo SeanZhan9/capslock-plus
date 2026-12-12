@@ -1,16 +1,19 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod keyboard;
+
+use keyboard::{Action, Keyboard};
+use std::cell::RefCell;
 use std::mem::size_of;
 use std::process::Command;
 use std::ptr::null_mut;
 use std::sync::RwLock;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use capslock_plus::{KeyMappings, config_path, default_key_mappings, load_config};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CAPITAL,
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY,
 };
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
@@ -18,11 +21,10 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CallNextHookEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
     DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, HC_ACTION, HHOOK, IDI_APPLICATION,
-    KBDLLHOOKSTRUCT, LLKHF_INJECTED, LoadIconW, MB_ICONERROR, MB_OK, MF_SEPARATOR, MF_STRING, MSG,
-    MessageBoxW, PostQuitMessage, RegisterClassW, SW_HIDE, SetForegroundWindow, SetWindowsHookExW,
-    ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TrackPopupMenu, TranslateMessage,
-    UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_APP, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY,
-    WM_KEYDOWN, WM_KEYUP, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW,
+    KBDLLHOOKSTRUCT, LoadIconW, MB_ICONERROR, MB_OK, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW,
+    PostQuitMessage, RegisterClassW, SW_HIDE, SetForegroundWindow, SetWindowsHookExW, ShowWindow,
+    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TrackPopupMenu, TranslateMessage, UnhookWindowsHookEx,
+    WH_KEYBOARD_LL, WM_APP, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_RBUTTONUP, WNDCLASSW,
 };
 use windows::core::{Error, PCWSTR, Result, w};
 
@@ -31,10 +33,9 @@ const TRAY_RELOAD_CONFIG_ID: usize = 1001;
 const TRAY_EXIT_ID: usize = 1002;
 const TRAY_SETTINGS_ID: usize = 1003;
 const WM_TRAYICON: u32 = WM_APP + 1;
-static CAPS_HELD: AtomicBool = AtomicBool::new(false);
-static CAPS_USED_AS_MODIFIER: AtomicBool = AtomicBool::new(false);
+thread_local! { static KEYBOARD: RefCell<Keyboard> = const { RefCell::new(Keyboard::Idle) }; }
+
 static KEY_MAPPINGS: RwLock<KeyMappings> = RwLock::new([None; 256]);
-static mut KEYBOARD_HOOK: HHOOK = HHOOK(null_mut());
 
 fn load_key_mappings() -> std::result::Result<(), String> {
     let path = config_path().map_err(|err| format!("找不到配置文件路径，{err}"))?;
@@ -114,49 +115,19 @@ fn send_key_tap(vk: VIRTUAL_KEY) {
 unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let kb = unsafe { *(lparam.0 as *const KBDLLHOOKSTRUCT) };
-        let msg = wparam.0 as u32;
-        let is_key_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
-        let is_key_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
-
-        let is_injected = (kb.flags & LLKHF_INJECTED).0 != 0;
-        if is_injected {
-            return unsafe { CallNextHookEx(HHOOK(null_mut()), code, wparam, lparam) };
-        }
-
-        if kb.vkCode == VK_CAPITAL.0 as u32 {
-            if is_key_down {
-                CAPS_HELD.store(true, Ordering::SeqCst);
-                CAPS_USED_AS_MODIFIER.store(false, Ordering::SeqCst);
-            } else if is_key_up {
-                CAPS_HELD.store(false, Ordering::SeqCst);
-
-                if !CAPS_USED_AS_MODIFIER.load(Ordering::SeqCst) {
-                    send_key_tap(VK_CAPITAL);
-                }
+        // Windows delivers low-level hook callbacks on the installing thread.
+        // Release the borrow before SendInput can re-enter the hook.
+        let action =
+            KEYBOARD.with_borrow_mut(|keys| keys.handle(wparam.0 as u32, &kb, map_configured_key));
+        match action {
+            Action::Tap(vk) => {
+                send_key_tap(vk);
+                return LRESULT(1);
             }
-
-            // Block native CapsLock handling and replay it ourselves on tap.
-            return LRESULT(1);
-        }
-
-        if CAPS_HELD.load(Ordering::SeqCst) {
-            if is_key_down {
-                CAPS_USED_AS_MODIFIER.store(true, Ordering::SeqCst);
-            }
-
-            if let Some(mapped_vk) = map_configured_key(kb.vkCode) {
-                if is_key_down {
-                    send_key_tap(mapped_vk);
-                }
-
-                // Block mapped keys while CapsLock is held.
-                if is_key_down || is_key_up {
-                    return LRESULT(1);
-                }
-            }
+            Action::Block => return LRESULT(1),
+            Action::Pass => {}
         }
     }
-
     unsafe { CallNextHookEx(HHOOK(null_mut()), code, wparam, lparam) }
 }
 
@@ -318,7 +289,6 @@ fn main() -> Result<()> {
         let _ = add_tray_icon(hwnd);
 
         let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), HINSTANCE::default(), 0)?;
-        KEYBOARD_HOOK = hook;
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).into() {
@@ -326,10 +296,7 @@ fn main() -> Result<()> {
             let _ = DispatchMessageW(&msg);
         }
 
-        if !KEYBOARD_HOOK.0.is_null() {
-            let _ = UnhookWindowsHookEx(KEYBOARD_HOOK);
-            KEYBOARD_HOOK = HHOOK(null_mut());
-        }
+        let _ = UnhookWindowsHookEx(hook);
     }
 
     Ok(())
