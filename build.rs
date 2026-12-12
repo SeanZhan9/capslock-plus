@@ -16,6 +16,10 @@ fn main() {
         let mut res = winres::WindowsResource::new();
         let icon_path = icon_path.to_string_lossy();
         res.set_icon(&icon_path);
+        println!("cargo:rerun-if-env-changed=CAPSLOCK_PLUS_VERSION");
+        if let Ok(version) = std::env::var("CAPSLOCK_PLUS_VERSION") {
+            set_windows_version(&mut res, &version);
+        }
         res.compile().expect("Failed to embed resources");
 
         println!("cargo:rerun-if-changed={}", svg_path.display());
@@ -34,6 +38,21 @@ fn main() {
             let _ = fs::copy(source, target);
         }
     }
+}
+
+#[cfg(windows)]
+fn set_windows_version(res: &mut winres::WindowsResource, version: &str) {
+    let parsed = semver::Version::parse(version).expect("Invalid CAPSLOCK_PLUS_VERSION");
+    // Windows uses four 16-bit fields. Preserve prerelease labels in the string values.
+    let mut numeric = 0u64;
+    for value in [parsed.major, parsed.minor, parsed.patch, 0] {
+        let part = u16::try_from(value).expect("Windows version components must be <= 65535");
+        numeric = (numeric << 16) | u64::from(part);
+    }
+    res.set("FileVersion", version)
+        .set("ProductVersion", version)
+        .set_version_info(winres::VersionInfo::FILEVERSION, numeric)
+        .set_version_info(winres::VersionInfo::PRODUCTVERSION, numeric);
 }
 
 #[cfg(windows)]

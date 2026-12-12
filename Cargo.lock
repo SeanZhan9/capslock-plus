@@ -223,6 +223,7 @@ dependencies = [
  "eframe",
  "ico",
  "resvg",
+ "semver",
  "tempfile",
  "windows",
  "winit",

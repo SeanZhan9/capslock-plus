@@ -34,6 +34,17 @@ UninstPage custom un.ConfirmPage un.SaveOptions
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
+!getdllversion "${PAYLOAD_DIR}\capslock-plus.exe" APP_VER_
+!ifndef PRODUCT_VERSION
+  !define PRODUCT_VERSION "${APP_VER_1}.${APP_VER_2}.${APP_VER_3}"
+!endif
+VIProductVersion "${APP_VER_1}.${APP_VER_2}.${APP_VER_3}.${APP_VER_4}"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "ProductName" "${PRODUCT}"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "FileDescription" "${PRODUCT} Setup"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "FileVersion" "${PRODUCT_VERSION}"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "ProductVersion" "${PRODUCT_VERSION}"
+VIAddVersionKey /LANG=${LANG_ENGLISH} "LegalCopyright" ""
+
 Function .onInit
   ${IfNot} ${IsNativeAMD64}
     MessageBox MB_OK|MB_ICONSTOP "This installer requires an x64 Windows PC."
@@ -64,7 +75,7 @@ Section "Install"
   File "${PAYLOAD_DIR}\capslock-plus.exe"
   File "${PAYLOAD_DIR}\capslock-plus-settings.exe"
   SetOverwrite off
-  File /oname=capslock-plus.conf "../assets/default-capslock-plus.conf"
+  File /oname=capslock-plus.conf "..\assets\default-capslock-plus.conf"
   SetOverwrite on
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
@@ -73,6 +84,7 @@ Section "Install"
   CreateShortcut "$SMPROGRAMS\CapsLock Plus\CapsLock Plus Settings.lnk" "$INSTDIR\capslock-plus-settings.exe"
 
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${PRODUCT}"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${PRODUCT_VERSION}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\capslock-plus.exe"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '$\"$INSTDIR\uninstall.exe$\"'
