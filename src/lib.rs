@@ -234,6 +234,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn missing_config_uses_the_installer_defaults_without_replacing_legacy_mappings() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(CONFIG_FILE_NAME);
+        let mut expected = [None; 256];
+        expected[b'I' as usize] = Some(0x26);
+        expected[b'K' as usize] = Some(0x28);
+        expected[b'J' as usize] = Some(0x25);
+        expected[b'L' as usize] = Some(0x27);
+        assert_eq!(load_config(&path).unwrap(), expected);
+        assert_eq!(fs::read_to_string(&path).unwrap(), DEFAULT_CONFIG_CONTENT);
+
+        let legacy = "h = left\nj = down\nk = up\nl = right\n";
+        fs::write(&path, legacy).unwrap();
+        assert_eq!(load_config(&path).unwrap(), parse_config(legacy).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), legacy);
+    }
+
+    #[test]
     fn accepts_existing_config_syntax() {
         let mappings = parse_config(
             "# legacy\r\n[mappings]\r\n'j' = VK_DOWN # comment\r\n0x41 = f24\r\nj = Page-Up\r\n",
