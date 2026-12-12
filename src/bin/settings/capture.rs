@@ -181,7 +181,9 @@ mod tests {
     fn every_recorded_name_round_trips_in_both_columns() {
         for key in 0..=u8::MAX {
             let name = key_name(key);
-            let mappings = capslock_plus::parse_config(&format!("{name} = {name}")).unwrap();
+            let mappings = capslock_plus::parse_config(&format!("{name} = {name}"))
+                .unwrap()
+                .mappings;
             assert_eq!(mappings[key as usize], Some(u16::from(key)), "{name}");
         }
         assert_eq!(key_name(b'H'), "H");

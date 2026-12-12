@@ -12,7 +12,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
-use crate::{KeyMappings, parse_config};
+use crate::{Config, parse_config};
 
 pub const CLASS: PCWSTR = w!("CapsLockPlusHiddenWindow");
 pub const MESSAGE: u32 = WM_APP + 2;
@@ -23,6 +23,7 @@ const READ_FAILED: isize = 0x4302;
 const INVALID: isize = 0x4303;
 const CHANGED: isize = 0x4304;
 const UPDATE_FAILED: isize = 0x4305;
+const TIP_FAILED: isize = 0x4306;
 
 // These fingerprints identify a paired build's config and saved snapshot.
 // They are not credentials. Every request is treated as untrusted.
@@ -91,12 +92,19 @@ pub fn request(path: &Path, saved: &str) -> Result<&'static str, String> {
         INVALID => "后台检测到配置格式有误",
         CHANGED => "配置文件已再次变更，请重新打开设置",
         UPDATE_FAILED => "后台无法更新映射",
+        TIP_FAILED => "后台无法更新托盘提示",
         _ => return Err("后台返回了未知结果，无法确认是否生效。".into()),
     };
     Err(format!("{reason}。仍使用上一次生效的映射。"))
 }
 
-pub fn handle(path: &Path, mappings: &RwLock<KeyMappings>, low: WPARAM, high: LPARAM) -> LRESULT {
+pub fn handle(
+    path: &Path,
+    config: &RwLock<Config>,
+    low: WPARAM,
+    high: LPARAM,
+    update_tip: impl FnOnce(&str) -> bool,
+) -> LRESULT {
     let expected = low.0 as u32 as u64 | ((high.0 as u32 as u64) << 32);
     // Do not create a missing file or fall back to defaults during a reload.
     // Parse exactly the bytes being acknowledged before touching the live map.
@@ -109,9 +117,56 @@ pub fn handle(path: &Path, mappings: &RwLock<KeyMappings>, low: WPARAM, high: LP
     if fingerprint(&contents) != expected {
         return LRESULT(CHANGED);
     }
-    let Ok(mut current) = mappings.write() else {
+    // Shell calls can dispatch messages. Never hold the config lock across one.
+    let tip_changed = match config.read() {
+        Ok(current) => current.tray.tooltip != updated.tray.tooltip,
+        Err(_) => return LRESULT(UPDATE_FAILED),
+    };
+    if tip_changed && !update_tip(&updated.tray.tooltip) {
+        return LRESULT(TIP_FAILED);
+    }
+    let Ok(mut current) = config.write() else {
         return LRESULT(UPDATE_FAILED);
     };
     *current = updated;
     LRESULT(APPLIED)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::DEFAULT_CONFIG;
+
+    #[test]
+    fn applies_key_and_tray_changes_together_and_reports_shell_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.conf");
+        let config = RwLock::new(DEFAULT_CONFIG.clone());
+        let apply = |contents: &str, refresh: fn(&str) -> bool| {
+            fs::write(&path, contents).unwrap();
+            let hash = fingerprint(contents);
+            handle(
+                &path,
+                &config,
+                WPARAM(hash as u32 as usize),
+                LPARAM((hash >> 32) as isize),
+                refresh,
+            )
+            .0
+        };
+        let saved = "tray.tooltip = 新提示\ntray.restart = 重启\nH = Backspace";
+        assert_eq!(apply(saved, |tip| tip == "新提示"), APPLIED);
+        let before = parse_config(saved).unwrap();
+        assert_eq!(*config.read().unwrap(), before);
+        assert_eq!(
+            apply("tray.tooltip = 其他\nH = error", |_| panic!()),
+            INVALID
+        );
+        assert_eq!(apply("tray.tooltip = \nH = Down", |_| panic!()), INVALID);
+        assert_eq!(*config.read().unwrap(), before);
+        assert_eq!(apply("H = Right", |_| false), TIP_FAILED);
+        assert_eq!(*config.read().unwrap(), before);
+        assert_eq!(apply("H = Right", |_| true), APPLIED);
+        assert_eq!(*config.read().unwrap(), parse_config("H = Right").unwrap());
+    }
 }

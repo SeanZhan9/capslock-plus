@@ -90,6 +90,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tray_labels_are_preserved_as_text_outside_the_key_table() {
+        let original =
+            "tray.tooltip = 自定义提示 # 保留\r\n[mappings]\r\nU = left\r\ntray.exit = 退出";
+        let mut editor = Editor::from_config(original);
+        let Editor::Table(lines) = &mut editor else {
+            panic!()
+        };
+        assert!(matches!(lines[0], Line::Other(_)));
+        assert!(matches!(lines[3], Line::Other(_)));
+        let Line::Mapping(row) = &mut lines[2] else {
+            panic!()
+        };
+        row.target = "Right".into();
+        assert_eq!(
+            editor.contents().unwrap(),
+            original.replace("left", "Right")
+        );
+    }
+
+    #[test]
     fn preserves_existing_lines_and_comments_when_editing() {
         let original = "# keep me\r\n[mappings]\r\nj=DOWN # J mapping\r\nk = VK_UP";
         let mut editor = Editor::from_config(original);

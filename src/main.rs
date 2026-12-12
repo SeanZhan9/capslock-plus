@@ -10,37 +10,38 @@ use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr::null_mut;
-use std::sync::{OnceLock, RwLock};
+use std::sync::{LazyLock, OnceLock, RwLock};
 
-use capslock_plus::{
-    KeyMappings, config_path, default_key_mappings, load_config, parse_config, reload,
-};
+use capslock_plus::{Config, DEFAULT_CONFIG, config_path, load_config, reload};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY,
 };
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CallNextHookEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
     DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, HC_ACTION, HHOOK, IDI_APPLICATION,
     KBDLLHOOKSTRUCT, LoadIconW, MB_ICONERROR, MB_OK, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW,
-    PostQuitMessage, RegisterClassW, SW_HIDE, SetForegroundWindow, SetWindowsHookExW, ShowWindow,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TrackPopupMenu, TranslateMessage, UnhookWindowsHookEx,
-    WH_KEYBOARD_LL, WM_APP, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_RBUTTONUP, WNDCLASSW,
+    PostMessageW, PostQuitMessage, RegisterClassW, SW_HIDE, SetForegroundWindow, SetWindowsHookExW,
+    ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TrackPopupMenu, TranslateMessage,
+    UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_APP, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY,
+    WM_LBUTTONDBLCLK, WM_RBUTTONUP, WNDCLASSW,
 };
-use windows::core::{Error, HSTRING, PCWSTR, Result, w};
+use windows::core::{Error, HSTRING, PCWSTR, Result};
 
 const TRAY_ICON_ID: u32 = 1;
-const TRAY_RELOAD_CONFIG_ID: usize = 1001;
+const TRAY_RESTART_ID: usize = 1001;
 const TRAY_EXIT_ID: usize = 1002;
 const TRAY_SETTINGS_ID: usize = 1003;
 const WM_TRAYICON: u32 = WM_APP + 1;
 thread_local! { static KEYBOARD: RefCell<Keyboard> = RefCell::new(Keyboard::default()); }
 
-static KEY_MAPPINGS: RwLock<KeyMappings> = RwLock::new([None; 256]);
+static ACTIVE_CONFIG: LazyLock<RwLock<Config>> =
+    LazyLock::new(|| RwLock::new(DEFAULT_CONFIG.clone()));
 static CONFIG_PATH: OnceLock<PathBuf> = OnceLock::new();
 
 // Stick to the same file for the lifetime of the tray process, even if a
@@ -53,16 +54,10 @@ fn active_path() -> std::io::Result<&'static Path> {
     Ok(CONFIG_PATH.get_or_init(|| path))
 }
 
-fn load_key_mappings(startup: bool) -> std::result::Result<(), String> {
+fn load_initial_config() -> std::result::Result<(), String> {
     let path = active_path().map_err(|err| format!("找不到配置文件路径，{err}"))?;
-    let mappings = if startup {
-        load_config(path)?
-    } else {
-        let contents = std::fs::read_to_string(path)
-            .map_err(|err| format!("无法读取 {}，{err}", path.display()))?;
-        parse_config(&contents)?
-    };
-    *KEY_MAPPINGS.write().map_err(|_| "无法更新按键映射")? = mappings;
+    let config = load_config(path)?;
+    *ACTIVE_CONFIG.write().map_err(|_| "无法更新配置")? = config;
     Ok(())
 }
 
@@ -80,8 +75,7 @@ fn map_configured_key(vk: u32) -> Option<VIRTUAL_KEY> {
         return None;
     }
 
-    let mappings = KEY_MAPPINGS.read().ok()?;
-    mappings[vk as usize].map(VIRTUAL_KEY)
+    ACTIVE_CONFIG.read().ok()?.mappings[vk as usize].map(VIRTUAL_KEY)
 }
 
 fn wide_null(text: &str) -> Vec<u16> {
@@ -153,26 +147,31 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
     unsafe { CallNextHookEx(HHOOK(null_mut()), code, wparam, lparam) }
 }
 
-unsafe fn add_tray_icon(hwnd: HWND) -> Result<()> {
-    let hinstance = unsafe { GetModuleHandleW(None)? };
-    let mut nid = NOTIFYICONDATAW {
+fn tray_data(hwnd: HWND, tooltip: &str) -> NOTIFYICONDATAW {
+    let mut data = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd,
         uID: TRAY_ICON_ID,
+        uFlags: NIF_TIP,
+        ..Default::default()
+    };
+    for (unit, ch) in data.szTip.iter_mut().take(127).zip(tooltip.encode_utf16()) {
+        *unit = ch;
+    }
+    data
+}
+
+unsafe fn add_tray_icon(hwnd: HWND) -> Result<()> {
+    let hinstance = unsafe { GetModuleHandleW(None)? };
+    let tray = current_tray();
+    let nid = NOTIFYICONDATAW {
         uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
         uCallbackMessage: WM_TRAYICON,
         hIcon: unsafe {
             LoadIconW(hinstance, PCWSTR(1 as _)).or_else(|_| LoadIconW(None, IDI_APPLICATION))?
         },
-        ..Default::default()
+        ..tray_data(hwnd, &tray.tooltip)
     };
-
-    let tip: Vec<u16> = "CapsLock Plus"
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    let max = tip.len().min(nid.szTip.len());
-    nid.szTip[..max].copy_from_slice(&tip[..max]);
 
     let res = unsafe { Shell_NotifyIconW(NIM_ADD, &nid) };
     if res.as_bool() {
@@ -192,17 +191,30 @@ unsafe fn remove_tray_icon(hwnd: HWND) {
     let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &nid) };
 }
 
+fn current_tray() -> capslock_plus::TrayText {
+    // Do not keep the config lock while the menu runs its nested message loop.
+    ACTIVE_CONFIG
+        .read()
+        .unwrap_or_else(|err| err.into_inner())
+        .tray
+        .clone()
+}
+
 unsafe fn show_tray_menu(hwnd: HWND) {
     let menu = match unsafe { CreatePopupMenu() } {
         Ok(m) => m,
         Err(_) => return,
     };
 
-    let _ = unsafe { AppendMenuW(menu, MF_STRING, TRAY_SETTINGS_ID, w!("设置…")) };
-    let _ =
-        unsafe { AppendMenuW(menu, MF_STRING, TRAY_RELOAD_CONFIG_ID, w!("重新加载配置")) };
+    let tray = current_tray();
+    let append = |id, label: &str| {
+        let label = HSTRING::from(label.replace('&', "&&"));
+        let _ = unsafe { AppendMenuW(menu, MF_STRING, id, &label) };
+    };
+    append(TRAY_SETTINGS_ID, &tray.settings);
+    append(TRAY_RESTART_ID, &tray.restart);
     let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
-    let _ = unsafe { AppendMenuW(menu, MF_STRING, TRAY_EXIT_ID, w!("退出")) };
+    append(TRAY_EXIT_ID, &tray.exit);
 
     let mut pt = POINT::default();
     let _ = unsafe { GetCursorPos(&mut pt) };
@@ -230,40 +242,42 @@ unsafe extern "system" fn window_proc(
     match msg {
         reload::MESSAGE => {
             return match CONFIG_PATH.get() {
-                Some(path) => reload::handle(path, &KEY_MAPPINGS, wparam, lparam),
+                Some(path) => reload::handle(path, &ACTIVE_CONFIG, wparam, lparam, |tip| unsafe {
+                    Shell_NotifyIconW(NIM_MODIFY, &tray_data(hwnd, tip)).as_bool()
+                }),
                 None => LRESULT(0),
             };
         }
-        WM_COMMAND => {
-            let command_id = wparam.0 & 0xFFFF;
-            match command_id {
-                TRAY_SETTINGS_ID => {
-                    if let Err(err) = open_settings() {
-                        unsafe { show_error_message(hwnd, &format!("无法打开设置，{err}")) };
-                    }
-                    return LRESULT(0);
+        WM_COMMAND => match wparam.0 & 0xFFFF {
+            TRAY_SETTINGS_ID => {
+                if let Err(err) = open_settings() {
+                    unsafe { show_error_message(hwnd, &format!("无法打开设置，{err}")) };
                 }
-                TRAY_RELOAD_CONFIG_ID => {
-                    if let Err(err) = load_key_mappings(false) {
-                        unsafe {
-                            show_error_message(hwnd, &format!("{err}\n\n仍使用上一次生效的映射。"))
-                        };
-                    }
-                    return LRESULT(0);
-                }
-                TRAY_EXIT_ID => {
-                    let _ = unsafe { DestroyWindow(hwnd) };
-                    return LRESULT(0);
-                }
-                _ => {}
-            }
-        }
-        WM_TRAYICON => {
-            let event = lparam.0 as u32;
-            if event == WM_RBUTTONUP || event == WM_CONTEXTMENU {
-                unsafe { show_tray_menu(hwnd) };
                 return LRESULT(0);
             }
+            TRAY_RESTART_ID => {
+                unsafe { PostQuitMessage(TRAY_RESTART_ID as i32) };
+                return LRESULT(0);
+            }
+            TRAY_EXIT_ID => {
+                let _ = unsafe { DestroyWindow(hwnd) };
+                return LRESULT(0);
+            }
+            _ => {}
+        },
+        WM_TRAYICON => {
+            let event = lparam.0 as u32;
+            match event {
+                WM_LBUTTONDBLCLK => {
+                    // Route both ways of opening settings through the same menu command.
+                    let _ = unsafe {
+                        PostMessageW(hwnd, WM_COMMAND, WPARAM(TRAY_SETTINGS_ID), LPARAM(0))
+                    };
+                }
+                WM_RBUTTONUP | WM_CONTEXTMENU => unsafe { show_tray_menu(hwnd) },
+                _ => {}
+            }
+            return LRESULT(0);
         }
         WM_DESTROY => {
             unsafe { remove_tray_icon(hwnd) };
@@ -311,34 +325,88 @@ fn create_background_window() -> Result<HWND> {
     }
 }
 
+fn wait_for_restart() -> Result<bool> {
+    let mut msg = MSG::default();
+    loop {
+        match unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 {
+            -1 => return Err(Error::from_win32()),
+            0 => return Ok(msg.wParam.0 == TRAY_RESTART_ID),
+            _ => unsafe {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            },
+        }
+    }
+}
+
+fn restart(exe: &Path) -> std::io::Result<std::process::Child> {
+    Command::new(exe).args(std::env::args_os().skip(1)).spawn()
+}
+
 fn main() -> Result<()> {
     unsafe {
-        if let Err(err) = load_key_mappings(true) {
+        if let Err(err) = load_initial_config() {
             show_error_message(
                 HWND(null_mut()),
                 &format!("{err}\n\n已使用内置的默认映射。"),
             );
-            let _ = KEY_MAPPINGS
-                .write()
-                .map(|mut mappings| *mappings = default_key_mappings());
         }
         let hwnd = create_background_window()?;
         if let Err(err) = reload::allow_requests(hwnd) {
             show_error_message(hwnd, &format!("无法接收较低权限设置窗口的应用请求，{err}"));
         }
         let _ = ShowWindow(hwnd, SW_HIDE);
-        let _ = add_tray_icon(hwnd);
+        add_tray_icon(hwnd)?;
 
-        let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), HINSTANCE::default(), 0)?;
-
-        let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).into() {
-            let _ = TranslateMessage(&msg);
-            let _ = DispatchMessageW(&msg);
+        loop {
+            let hook =
+                SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), HINSTANCE::default(), 0)?;
+            let requested = wait_for_restart();
+            // Never install two copies of the hook during a restart. Keep this
+            // tray window alive until the replacement was actually spawned.
+            UnhookWindowsHookEx(hook)?;
+            if !requested? {
+                break;
+            }
+            if let Err(err) = std::env::current_exe().and_then(|exe| restart(&exe)) {
+                KEYBOARD.with_borrow_mut(|keys| *keys = Keyboard::default());
+                show_error_message(hwnd, &format!("无法重启应用，{err}"));
+                continue;
+            }
+            DestroyWindow(hwnd)?;
+            break;
         }
-
-        let _ = UnhookWindowsHookEx(hook);
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tray_tests {
+    use super::*;
+
+    #[test]
+    fn tooltip_fits_and_is_nul_terminated() {
+        let tip = format!("{}字", "🔑".repeat(63));
+        let data = tray_data(HWND::default(), &tip);
+        assert_eq!(String::from_utf16(&data.szTip[..127]).unwrap(), tip);
+        assert_eq!(data.szTip[127], 0);
+    }
+
+    #[test]
+    fn restart_distinguishes_quit_and_reports_a_missing_executable() {
+        unsafe {
+            window_proc(
+                HWND::default(),
+                WM_COMMAND,
+                WPARAM(TRAY_RESTART_ID),
+                LPARAM(0),
+            )
+        };
+        assert!(wait_for_restart().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        assert!(restart(&dir.path().join("missing.exe")).is_err());
+        unsafe { PostQuitMessage(0) };
+        assert!(!wait_for_restart().unwrap());
+    }
 }

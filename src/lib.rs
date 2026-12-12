@@ -1,6 +1,7 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 #[cfg(windows)]
 pub mod reload;
@@ -9,6 +10,46 @@ const CONFIG_FILE_NAME: &str = "capslock-plus.conf";
 pub const DEFAULT_CONFIG_CONTENT: &str = include_str!("../assets/default-capslock-plus.conf");
 
 pub type KeyMappings = [Option<u16>; 256];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    pub mappings: KeyMappings,
+    pub tray: TrayText,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TrayText {
+    pub tooltip: String,
+    pub settings: String,
+    pub restart: String,
+    pub exit: String,
+}
+
+impl TrayText {
+    fn set(&mut self, name: &str, value: &str) -> Result<(), String> {
+        let field = match name {
+            "tray.tooltip" => &mut self.tooltip,
+            "tray.settings" => &mut self.settings,
+            "tray.restart" => &mut self.restart,
+            "tray.exit" => &mut self.exit,
+            _ => return Err(format!("未知的托盘文案「{name}」")),
+        };
+        if value.is_empty() || value.contains(char::is_control) {
+            return Err(format!("「{name}」需要填写可显示的文字"));
+        }
+        // NOTIFYICONDATAW::szTip has space for 128 UTF-16 units including NUL.
+        if name == "tray.tooltip" && value.encode_utf16().count() >= 128 {
+            return Err("托盘提示过长，最多可填写 127 个 UTF-16 代码单元".into());
+        }
+        *field = value.to_owned();
+        Ok(())
+    }
+}
+
+pub static DEFAULT_CONFIG: LazyLock<Config> = LazyLock::new(|| {
+    parse_with_tray(DEFAULT_CONFIG_CONTENT, TrayText::default())
+        .expect("built-in configuration must be valid")
+});
 
 fn config_path_candidates() -> Vec<PathBuf> {
     let mut paths = Vec::new();
@@ -126,15 +167,24 @@ fn parse_key_name(name: &str) -> std::result::Result<u16, String> {
     }
 }
 
-pub fn parse_config(contents: &str) -> Result<KeyMappings, String> {
+pub fn parse_config(contents: &str) -> Result<Config, String> {
+    parse_with_tray(contents, DEFAULT_CONFIG.tray.clone())
+}
+
+fn parse_with_tray(contents: &str, mut tray: TrayText) -> Result<Config, String> {
     let mut mappings = [None; 256];
 
     for (index, raw_line) in contents.lines().enumerate() {
         let Some((source, target)) =
-            mapping_fields(raw_line).map_err(|err| format!("第 {} 行，{err}", index + 1))?
+            config_fields(raw_line).map_err(|err| format!("第 {} 行，{err}", index + 1))?
         else {
             continue;
         };
+        if source.starts_with("tray.") {
+            tray.set(source, target)
+                .map_err(|err| format!("第 {} 行，{err}", index + 1))?;
+            continue;
+        }
         let source_vk = parse_key_name(source)
             .map_err(|err| format!("第 {} 行，源键有误，{err}", index + 1))?;
         let target_vk = parse_key_name(target)
@@ -142,10 +192,14 @@ pub fn parse_config(contents: &str) -> Result<KeyMappings, String> {
         mappings[source_vk as usize] = Some(target_vk);
     }
 
-    Ok(mappings)
+    Ok(Config { mappings, tray })
 }
 
 pub fn mapping_fields(raw_line: &str) -> Result<Option<(&str, &str)>, &'static str> {
+    Ok(config_fields(raw_line)?.filter(|(key, _)| !key.starts_with("tray.")))
+}
+
+fn config_fields(raw_line: &str) -> Result<Option<(&str, &str)>, &'static str> {
     let line = raw_line.split('#').next().unwrap_or_default().trim();
     if line.is_empty() || (line.starts_with('[') && line.ends_with(']')) {
         return Ok(None);
@@ -182,11 +236,7 @@ pub fn read_config(path: &Path) -> io::Result<Option<String>> {
     }
 }
 
-pub fn default_key_mappings() -> KeyMappings {
-    parse_config(DEFAULT_CONFIG_CONTENT).expect("built-in mappings must be valid")
-}
-
-pub fn load_config(path: &Path) -> Result<KeyMappings, String> {
+pub fn load_config(path: &Path) -> Result<Config, String> {
     let contents =
         read_config(path).map_err(|err| format!("无法读取 {}，{err}", path.display()))?;
     if let Some(contents) = contents {
@@ -198,7 +248,7 @@ pub fn load_config(path: &Path) -> Result<KeyMappings, String> {
     // A concurrent settings save must win over creating the example.
     let _ = write_config_temp(path, DEFAULT_CONFIG_CONTENT)
         .and_then(|temp| temp.persist_noclobber(path).map_err(|err| err.error));
-    Ok(default_key_mappings())
+    Ok(DEFAULT_CONFIG.clone())
 }
 
 pub fn save_config(path: &Path, expected: Option<&str>, contents: &str) -> Result<(), String> {
@@ -241,6 +291,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tray_text_is_overridable_without_changing_key_mappings() {
+        let old = parse_config("H = Backspace").unwrap();
+        assert_eq!(old.tray.tooltip, "双击打开设置面板");
+        assert_eq!(old.tray.settings, "设置…");
+        assert_eq!(old.tray.restart, "重启应用");
+        assert_eq!(old.tray.exit, "退出");
+        let custom =
+            parse_config("tray.tooltip = 双击修改键位\nH = Backspace\ntray.exit = 关闭").unwrap();
+        assert_eq!(custom.mappings, old.mappings);
+        assert_eq!(custom.tray.tooltip, "双击修改键位");
+        assert_eq!(custom.tray.exit, "关闭");
+        assert_eq!(custom.tray.restart, old.tray.restart);
+        assert!(parse_config("tray.settings = ").is_err());
+        assert!(parse_config("tray.typo = 提示").is_err());
+        assert!(parse_config("tray.restart = 重\0启").is_err());
+        let limit = format!("tray.tooltip = {}字", "🔑".repeat(63));
+        assert!(parse_config(&limit).is_ok());
+        assert!(parse_config(&format!("{limit}字")).is_err());
+    }
+
+    #[test]
     fn reports_invalid_config_in_chinese_with_line_numbers() {
         assert_eq!(
             parse_config("# comment\nh = wrong").unwrap_err(),
@@ -263,7 +334,7 @@ mod tests {
         expected[b'K' as usize] = Some(0x28);
         expected[b'J' as usize] = Some(0x25);
         expected[b'L' as usize] = Some(0x27);
-        assert_eq!(load_config(&path).unwrap(), expected);
+        assert_eq!(load_config(&path).unwrap().mappings, expected);
         assert_eq!(fs::read_to_string(&path).unwrap(), DEFAULT_CONFIG_CONTENT);
 
         let legacy = "h = left\nj = down\nk = up\nl = right\n";
@@ -274,15 +345,15 @@ mod tests {
 
     #[test]
     fn accepts_existing_config_syntax() {
-        let mappings = parse_config(
+        let config = parse_config(
             "# legacy\r\n[mappings]\r\n'j' = VK_DOWN # comment\r\n0x41 = f24\r\nj = Page-Up\r\n",
         )
         .unwrap();
-        assert_eq!(mappings[b'J' as usize], Some(0x21));
-        assert_eq!(mappings[b'A' as usize], Some(0x87));
+        assert_eq!(config.mappings[b'J' as usize], Some(0x21));
+        assert_eq!(config.mappings[b'A' as usize], Some(0x87));
         assert_eq!(
             parse_config(DEFAULT_CONFIG_CONTENT).unwrap(),
-            default_key_mappings()
+            *DEFAULT_CONFIG
         );
     }
 
@@ -295,6 +366,9 @@ mod tests {
         assert!(save_config(&path, None, "j = up").is_err());
         assert_eq!(read_config(&path).unwrap().as_deref(), Some("j = down\n"));
         save_config(&path, Some("j = down\n"), "j = up\n").unwrap();
-        assert_eq!(load_config(&path).unwrap()[b'J' as usize], Some(0x26));
+        assert_eq!(
+            load_config(&path).unwrap().mappings[b'J' as usize],
+            Some(0x26)
+        );
     }
 }

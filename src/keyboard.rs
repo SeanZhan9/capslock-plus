@@ -83,7 +83,7 @@ impl Keyboard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use capslock_plus::{KeyMappings, default_key_mappings, parse_config};
+    use capslock_plus::{DEFAULT_CONFIG, KeyMappings, parse_config};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         VK_BACK, VK_DOWN, VK_H, VK_I, VK_J, VK_K, VK_L, VK_LCONTROL, VK_LEFT, VK_RIGHT, VK_UP,
     };
@@ -101,7 +101,7 @@ mod tests {
 
     #[test]
     fn custom_mapping_only_applies_while_caps_lock_is_held() {
-        let mut key = keyboard(parse_config("H = Backspace").unwrap());
+        let mut key = keyboard(parse_config("H = Backspace").unwrap().mappings);
         assert_eq!(key(WM_KEYDOWN, VK_H), Action::Pass);
         assert_eq!(key(WM_KEYUP, VK_H), Action::Pass);
         assert_eq!(key(WM_KEYDOWN, VK_CAPITAL), Action::Block);
@@ -114,7 +114,7 @@ mod tests {
 
     #[test]
     fn a_modifier_pressed_before_caps_must_be_released_normally() {
-        let mut key = keyboard(parse_config("LCtrl = Backspace").unwrap());
+        let mut key = keyboard(parse_config("LCtrl = Backspace").unwrap().mappings);
         assert_eq!(key(WM_KEYDOWN, VK_LCONTROL), Action::Pass);
         assert_eq!(key(WM_KEYDOWN, VK_CAPITAL), Action::Block);
         assert_eq!(key(WM_KEYDOWN, VK_LCONTROL), Action::Pass);
@@ -161,7 +161,7 @@ mod tests {
 
     #[test]
     fn defaults_map_directions_and_pass_unmapped_keys() {
-        let mut key = keyboard(default_key_mappings());
+        let mut key = keyboard(DEFAULT_CONFIG.mappings);
         assert_eq!(key(WM_KEYDOWN, VK_CAPITAL), Action::Block);
         for (source, target) in [
             (VK_I, VK_UP),

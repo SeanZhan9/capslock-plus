@@ -149,7 +149,7 @@ fn old_settings_can_be_edited_saved_and_reloaded() {
         std::fs::read_to_string(&path).unwrap(),
         "[mappings]\r\n'h' = Backspace # 旧键位\r\nj=DOWN"
     );
-    let mappings = capslock_plus::load_config(&path).unwrap();
+    let mappings = capslock_plus::load_config(&path).unwrap().mappings;
     assert_eq!(mappings[b'H' as usize], Some(8));
     assert_eq!(mappings[b'J' as usize], Some(0x28));
 }

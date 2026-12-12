@@ -4,7 +4,7 @@ use super::*;
 use capslock_plus::save_config;
 use std::{fs, thread, time::Duration};
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_BACK, VK_H, VK_LEFT};
-use windows::Win32::UI::WindowsAndMessaging::{PM_NOREMOVE, PeekMessageW};
+use windows::Win32::UI::WindowsAndMessaging::{PM_NOREMOVE, PM_REMOVE, PeekMessageW};
 
 const SNAPSHOT: &str = "[mappings]\r\nH = Backspace # 退格\r\n";
 
@@ -28,7 +28,7 @@ fn reload_across_processes() {
     let legacy = "h = left";
     save_config(&path, None, legacy).unwrap();
     CONFIG_PATH.set(path.clone()).unwrap();
-    load_key_mappings(true).unwrap();
+    load_initial_config().unwrap();
     assert_eq!(map_configured_key(VK_H.0.into()), Some(VK_LEFT));
     assert!(
         reload::request(&path, SNAPSHOT)
@@ -38,6 +38,18 @@ fn reload_across_processes() {
 
     let hwnd = create_background_window().unwrap();
     reload::allow_requests(hwnd).unwrap();
+    // Inspect the queued menu command without actually launching the settings app.
+    unsafe {
+        window_proc(
+            hwnd,
+            WM_TRAYICON,
+            WPARAM(TRAY_ICON_ID as usize),
+            LPARAM(WM_LBUTTONDBLCLK as isize),
+        );
+        let mut message = MSG::default();
+        assert!(PeekMessageW(&mut message, hwnd, WM_COMMAND, WM_COMMAND, PM_REMOVE).as_bool());
+        assert_eq!(message.wParam.0, TRAY_SETTINGS_ID);
+    }
     let check = |expected: &str| {
         let mut client = Command::new(std::env::current_exe().unwrap())
             .args([
@@ -67,7 +79,6 @@ fn reload_across_processes() {
     check("再次变更");
     fs::write(&path, "h = unknown").unwrap();
     check("格式有误");
-    assert!(load_key_mappings(false).is_err());
     fs::remove_file(&path).unwrap();
     check("无法读取");
     assert!(!path.exists());
