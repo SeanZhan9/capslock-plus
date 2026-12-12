@@ -27,10 +27,11 @@ fn main() {
             .nth(3)
             .map(|profile_dir| profile_dir.join("capslock-plus.conf"));
 
-        if source.exists() {
-            if let Some(target) = target {
-                let _ = fs::copy(source, target);
-            }
+        if source.exists()
+            && let Some(target) = target
+            && !target.exists()
+        {
+            let _ = fs::copy(source, target);
         }
     }
 }

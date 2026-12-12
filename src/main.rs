@@ -1,15 +1,20 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod keyboard;
+#[cfg(test)]
+mod reload_tests;
 
 use keyboard::{Action, Keyboard};
 use std::cell::RefCell;
 use std::mem::size_of;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr::null_mut;
-use std::sync::RwLock;
+use std::sync::{OnceLock, RwLock};
 
-use capslock_plus::{KeyMappings, config_path, default_key_mappings, load_config};
+use capslock_plus::{
+    KeyMappings, config_path, default_key_mappings, load_config, parse_config, reload,
+};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -26,20 +31,37 @@ use windows::Win32::UI::WindowsAndMessaging::{
     TPM_BOTTOMALIGN, TPM_LEFTALIGN, TrackPopupMenu, TranslateMessage, UnhookWindowsHookEx,
     WH_KEYBOARD_LL, WM_APP, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_RBUTTONUP, WNDCLASSW,
 };
-use windows::core::{Error, PCWSTR, Result, w};
+use windows::core::{Error, HSTRING, PCWSTR, Result, w};
 
 const TRAY_ICON_ID: u32 = 1;
 const TRAY_RELOAD_CONFIG_ID: usize = 1001;
 const TRAY_EXIT_ID: usize = 1002;
 const TRAY_SETTINGS_ID: usize = 1003;
 const WM_TRAYICON: u32 = WM_APP + 1;
-thread_local! { static KEYBOARD: RefCell<Keyboard> = const { RefCell::new(Keyboard::Idle) }; }
+thread_local! { static KEYBOARD: RefCell<Keyboard> = RefCell::new(Keyboard::default()); }
 
 static KEY_MAPPINGS: RwLock<KeyMappings> = RwLock::new([None; 256]);
+static CONFIG_PATH: OnceLock<PathBuf> = OnceLock::new();
 
-fn load_key_mappings() -> std::result::Result<(), String> {
-    let path = config_path().map_err(|err| format!("找不到配置文件路径，{err}"))?;
-    let mappings = load_config(&path)?;
+// Stick to the same file for the lifetime of the tray process, even if a
+// different search candidate appears or the original file is deleted.
+fn active_path() -> std::io::Result<&'static Path> {
+    if let Some(path) = CONFIG_PATH.get() {
+        return Ok(path);
+    }
+    let path = config_path()?;
+    Ok(CONFIG_PATH.get_or_init(|| path))
+}
+
+fn load_key_mappings(startup: bool) -> std::result::Result<(), String> {
+    let path = active_path().map_err(|err| format!("找不到配置文件路径，{err}"))?;
+    let mappings = if startup {
+        load_config(path)?
+    } else {
+        let contents = std::fs::read_to_string(path)
+            .map_err(|err| format!("无法读取 {}，{err}", path.display()))?;
+        parse_config(&contents)?
+    };
     *KEY_MAPPINGS.write().map_err(|_| "无法更新按键映射")? = mappings;
     Ok(())
 }
@@ -48,7 +70,7 @@ fn open_settings() -> std::io::Result<()> {
     let settings = std::env::current_exe()?.with_file_name("capslock-plus-settings.exe");
     Command::new(settings)
         .arg("--config")
-        .arg(config_path()?)
+        .arg(active_path()?)
         .spawn()?;
     Ok(())
 }
@@ -133,14 +155,16 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
 
 unsafe fn add_tray_icon(hwnd: HWND) -> Result<()> {
     let hinstance = unsafe { GetModuleHandleW(None)? };
-    let mut nid = NOTIFYICONDATAW::default();
-    nid.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
-    nid.hWnd = hwnd;
-    nid.uID = TRAY_ICON_ID;
-    nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
-    nid.uCallbackMessage = WM_TRAYICON;
-    nid.hIcon = unsafe {
-        LoadIconW(hinstance, PCWSTR(1 as _)).or_else(|_| LoadIconW(None, IDI_APPLICATION))?
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: TRAY_ICON_ID,
+        uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+        uCallbackMessage: WM_TRAYICON,
+        hIcon: unsafe {
+            LoadIconW(hinstance, PCWSTR(1 as _)).or_else(|_| LoadIconW(None, IDI_APPLICATION))?
+        },
+        ..Default::default()
     };
 
     let tip: Vec<u16> = "CapsLock Plus"
@@ -159,10 +183,12 @@ unsafe fn add_tray_icon(hwnd: HWND) -> Result<()> {
 }
 
 unsafe fn remove_tray_icon(hwnd: HWND) {
-    let mut nid = NOTIFYICONDATAW::default();
-    nid.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
-    nid.hWnd = hwnd;
-    nid.uID = TRAY_ICON_ID;
+    let nid = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: TRAY_ICON_ID,
+        ..Default::default()
+    };
     let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &nid) };
 }
 
@@ -202,8 +228,14 @@ unsafe extern "system" fn window_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        reload::MESSAGE => {
+            return match CONFIG_PATH.get() {
+                Some(path) => reload::handle(path, &KEY_MAPPINGS, wparam, lparam),
+                None => LRESULT(0),
+            };
+        }
         WM_COMMAND => {
-            let command_id = (wparam.0 & 0xFFFF) as usize;
+            let command_id = wparam.0 & 0xFFFF;
             match command_id {
                 TRAY_SETTINGS_ID => {
                     if let Err(err) = open_settings() {
@@ -212,7 +244,7 @@ unsafe extern "system" fn window_proc(
                     return LRESULT(0);
                 }
                 TRAY_RELOAD_CONFIG_ID => {
-                    if let Err(err) = load_key_mappings() {
+                    if let Err(err) = load_key_mappings(false) {
                         unsafe {
                             show_error_message(hwnd, &format!("{err}\n\n仍使用上一次生效的映射。"))
                         };
@@ -229,13 +261,13 @@ unsafe extern "system" fn window_proc(
         WM_TRAYICON => {
             let event = lparam.0 as u32;
             if event == WM_RBUTTONUP || event == WM_CONTEXTMENU {
-                let _ = unsafe { show_tray_menu(hwnd) };
+                unsafe { show_tray_menu(hwnd) };
                 return LRESULT(0);
             }
         }
         WM_DESTROY => {
-            let _ = unsafe { remove_tray_icon(hwnd) };
-            let _ = unsafe { PostQuitMessage(0) };
+            unsafe { remove_tray_icon(hwnd) };
+            unsafe { PostQuitMessage(0) };
             return LRESULT(0);
         }
         _ => {}
@@ -244,25 +276,17 @@ unsafe extern "system" fn window_proc(
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
-fn main() -> Result<()> {
+fn create_background_window() -> Result<HWND> {
     unsafe {
-        if let Err(err) = load_key_mappings() {
-            show_error_message(
-                HWND(null_mut()),
-                &format!("{err}\n\n已使用内置的默认映射。"),
-            );
-            let _ = KEY_MAPPINGS
-                .write()
-                .map(|mut mappings| *mappings = default_key_mappings());
-        }
-
         let hinstance = HINSTANCE(GetModuleHandleW(None)?.0);
-        let class_name = w!("CapsLockPlusHiddenWindow");
+        let title = active_path()
+            .map(reload::window_title)
+            .unwrap_or_else(|_| HSTRING::from("CapsLock Plus"));
 
         let wc = WNDCLASSW {
             hInstance: hinstance,
             lpfnWndProc: Some(window_proc),
-            lpszClassName: class_name,
+            lpszClassName: reload::CLASS,
             ..Default::default()
         };
 
@@ -270,10 +294,10 @@ fn main() -> Result<()> {
             return Err(Error::from_win32());
         }
 
-        let hwnd = CreateWindowExW(
+        CreateWindowExW(
             Default::default(),
-            class_name,
-            w!("capsLock-plus"),
+            reload::CLASS,
+            &title,
             Default::default(),
             0,
             0,
@@ -283,8 +307,25 @@ fn main() -> Result<()> {
             None,
             hinstance,
             None,
-        )?;
+        )
+    }
+}
 
+fn main() -> Result<()> {
+    unsafe {
+        if let Err(err) = load_key_mappings(true) {
+            show_error_message(
+                HWND(null_mut()),
+                &format!("{err}\n\n已使用内置的默认映射。"),
+            );
+            let _ = KEY_MAPPINGS
+                .write()
+                .map(|mut mappings| *mappings = default_key_mappings());
+        }
+        let hwnd = create_background_window()?;
+        if let Err(err) = reload::allow_requests(hwnd) {
+            show_error_message(hwnd, &format!("无法接收较低权限设置窗口的应用请求，{err}"));
+        }
         let _ = ShowWindow(hwnd, SW_HIDE);
         let _ = add_tray_icon(hwnd);
 

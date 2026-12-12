@@ -2,6 +2,9 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+#[cfg(windows)]
+pub mod reload;
+
 const CONFIG_FILE_NAME: &str = "capslock-plus.conf";
 pub const DEFAULT_CONFIG_CONTENT: &str = include_str!("../assets/default-capslock-plus.conf");
 
