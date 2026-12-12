@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
-use capslock_plus::{DEFAULT_CONFIG_CONTENT, config_path, parse_config, read_config, save_config};
+use capslock_plus::{
+    DEFAULT_CONFIG_CONTENT, config_path, parse_config, read_config, reload, save_config,
+};
 use eframe::egui::{self, Color32, RichText};
 
 use super::capture::Capture;
@@ -81,7 +83,7 @@ struct Settings {
     path: PathBuf,
     saved: Option<String>,
     editor: Editor,
-    status: Option<Result<(), String>>,
+    status: Option<Result<&'static str, String>>,
     capture: Capture,
     recording: Option<(usize, Column)>,
 }
@@ -90,6 +92,32 @@ struct Settings {
 enum Column {
     Source,
     Target,
+}
+
+enum SaveMode {
+    Apply,
+    DiskOnly,
+}
+
+fn key_button(ui: &mut egui::Ui, width: f32, key: &str, active: bool) -> bool {
+    let label = if active {
+        "请按键…"
+    } else if key.is_empty() {
+        "点击录入"
+    } else {
+        key
+    };
+    let button = egui::Button::new(label).selected(active).truncate();
+    let response = ui.add_sized([width, 30.0], button);
+    if active {
+        response.scroll_to_me(None);
+    }
+    let hint = if key.is_empty() {
+        "点击后按一个键"
+    } else {
+        key
+    };
+    response.on_hover_text(hint).clicked()
 }
 
 impl Settings {
@@ -109,12 +137,20 @@ impl Settings {
         })
     }
 
-    fn save(&mut self) -> Result<(), String> {
+    fn save(&mut self, mode: SaveMode) -> Result<&'static str, String> {
         let contents = self.editor.contents()?;
         save_config(&self.path, self.saved.as_deref(), &contents)?;
         self.editor = Editor::from_config(&contents);
+        let result = match mode {
+            SaveMode::DiskOnly => Ok("已保存到文件。选择「应用配置」可更新后台映射。"),
+            SaveMode::Apply => {
+                reload::request(&self.path, &contents).map_err(|err| format!("配置已保存。{err}"))
+            }
+        };
+        // A failed reload does not undo the disk write. Retain the new
+        // conflict-detection baseline so a retry can succeed.
         self.saved = Some(contents);
-        Ok(())
+        result
     }
 
     fn cancel_capture(&mut self) {
@@ -131,6 +167,11 @@ impl Settings {
         }) {
             self.cancel_capture();
         } else if let Some(key) = self.capture.take() {
+            if column == Column::Source && key == "CapsLock" {
+                self.status = Some(Err("Caps Lock 已用作组合键，请选择其他源键。".into()));
+                self.cancel_capture();
+                return;
+            }
             if let Editor::Table(lines) = &mut self.editor
                 && let Some(Line::Mapping(row)) = lines.get_mut(index)
                 && !row.removed
@@ -199,26 +240,7 @@ impl Settings {
                                     ] {
                                         let cell = (index, column);
                                         let active = self.recording == Some(cell);
-                                        let label = if active {
-                                            "请按键…"
-                                        } else if key.is_empty() {
-                                            "点击录入"
-                                        } else {
-                                            key
-                                        };
-                                        let button =
-                                            egui::Button::new(label).selected(active).truncate();
-                                        let response = ui
-                                            .add_sized([width, 30.0], button)
-                                            .on_hover_text(if key.is_empty() {
-                                                "点击后按一个键"
-                                            } else {
-                                                key
-                                            });
-                                        if active {
-                                            response.scroll_to_me(None);
-                                        }
-                                        if response.clicked() {
+                                        if key_button(ui, width, key, active) {
                                             next = (!active).then_some(cell);
                                         }
                                     }
@@ -274,8 +296,18 @@ impl Settings {
             if ui.button("取消录入").clicked() {
                 self.cancel_capture();
             }
-        } else if ui.button("保存更改").clicked() {
-            self.status = Some(self.save());
+        } else {
+            ui.horizontal(|ui| {
+                let apply =
+                    egui::Button::new(RichText::new("应用配置").strong().color(Color32::WHITE))
+                        .fill(Color32::from_rgb(32, 95, 187));
+                if ui.add(apply).clicked() {
+                    self.status = Some(self.save(SaveMode::Apply));
+                }
+                if ui.button("仅保存").clicked() {
+                    self.status = Some(self.save(SaveMode::DiskOnly));
+                }
+            });
         }
         egui::ScrollArea::vertical()
             .id_salt("status")
@@ -284,17 +316,14 @@ impl Settings {
                 _ if self.recording.is_some() => {
                     ui.label("请按一个键，Esc 和退格键也可录入。");
                 }
-                Some(Ok(())) => {
-                    ui.colored_label(
-                        Color32::LIGHT_GREEN,
-                        "已保存，请从托盘菜单选择「重新加载配置」使其生效。",
-                    );
+                Some(Ok(message)) => {
+                    ui.colored_label(Color32::LIGHT_GREEN, *message);
                 }
                 Some(Err(err)) => {
                     ui.colored_label(Color32::LIGHT_RED, err);
                 }
                 None => {
-                    ui.label("保存后，请从托盘菜单选择「重新加载配置」。");
+                    ui.label("点击键名录入。应用配置会自动保存并更新后台映射。");
                 }
             });
         let path = self.path.display().to_string();
@@ -335,90 +364,5 @@ impl Window {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn labels_fit_at_minimum_and_default_window_sizes() {
-        let directory = tempfile::tempdir().unwrap();
-        let mut window = Window(Settings::open(directory.path().join("capslock-plus.conf")));
-        let context = egui::Context::default();
-        configure_ui(&context);
-        for size in [egui::vec2(420.0, 360.0), egui::vec2(600.0, 500.0)] {
-            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
-            let draw = |window: &mut Window| {
-                context.run(
-                    egui::RawInput {
-                        screen_rect: Some(screen),
-                        ..Default::default()
-                    },
-                    |ctx| window.show(ctx),
-                )
-            };
-            // Panels and grids measure the content on the first frame.
-            draw(&mut window);
-            let frame = draw(&mut window);
-            for label in [
-                "按键映射",
-                "编辑文本",
-                "源键",
-                "目标键",
-                "移除",
-                "添加映射",
-                "保存更改",
-            ] {
-                assert!(
-                    frame.shapes.iter().any(|shape| {
-                        let egui::Shape::Text(text) = &shape.shape else {
-                            return false;
-                        };
-                        let bounds = text.galley.rect.translate(text.pos.to_vec2());
-                        text.galley.text() == label
-                            && screen
-                                .intersect(shape.clip_rect)
-                                .expand(1.0)
-                                .contains_rect(bounds)
-                    }),
-                    "label {label} clipped at {size:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn windows_fonts_cover_settings_and_config_comments() {
-        let context = egui::Context::default();
-        configure_ui(&context);
-        let _ = context.run(egui::RawInput::default(), |ctx| {
-            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-                let id = egui::FontId::new(15.0, family);
-                assert!(ctx.fonts_mut(|fonts| {
-                    fonts.has_glyphs(&id, "设置按键映射源键目标键应用配置，保存更改。")
-                }));
-            }
-        });
-    }
-
-    #[test]
-    fn old_settings_can_be_edited_saved_and_reloaded() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("旧版配置.conf");
-        std::fs::write(&path, "[mappings]\r\n'h' = VK_LEFT # 旧键位\r\nj=DOWN").unwrap();
-        let mut settings = Settings::open(path.clone()).unwrap();
-        let Editor::Table(lines) = &mut settings.editor else {
-            panic!()
-        };
-        let Line::Mapping(row) = &mut lines[1] else {
-            panic!()
-        };
-        row.target = "Backspace".into();
-        settings.save().unwrap();
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            "[mappings]\r\n'h' = Backspace # 旧键位\r\nj=DOWN"
-        );
-        let mappings = capslock_plus::load_config(&path).unwrap();
-        assert_eq!(mappings[b'H' as usize], Some(8));
-        assert_eq!(mappings[b'J' as usize], Some(0x28));
-    }
-}
+#[path = "window_tests.rs"]
+mod tests;

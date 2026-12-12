@@ -75,6 +75,14 @@ impl Capture {
     pub(super) fn take(&self) -> Option<String> {
         self.0.borrow_mut().captured.take().map(key_name)
     }
+
+    #[cfg(test)]
+    pub(super) fn press(&self, key: u8) -> bool {
+        let mut state = self.0.borrow_mut();
+        let captured = state.handle(key, true, false);
+        state.handle(key, false, false);
+        captured
+    }
 }
 
 #[cfg(windows)]
