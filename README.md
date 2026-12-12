@@ -10,7 +10,7 @@ CapsLock Plus 是一款 Windows x64 键盘映射工具。轻按 <kbd>Caps Lock</
 
 ## 快速上手
 
-使用安装版时，运行 `CapsLock-Plus-Setup-x64.exe` 并按提示完成安装。使用便携版时，将两个 EXE 解压到同一目录。启动 `capslock-plus.exe` 后，双击托盘图标打开设置面板，或右键选择 **设置…**。
+从 [GitHub Releases](https://github.com/SeanZhan9/capslock-plus/releases) 下载安装包 `CapsLock-Plus-Setup-x64.exe`，按提示完成安装。使用便携版时，将 `CapsLock-Plus-portable-x64.zip` 中的两个 EXE 解压到同一目录。启动 `capslock-plus.exe` 后，双击托盘图标打开设置面板，或右键选择 **设置…**。
 
 ### 给 Caps Lock + U 配置 Ctrl + Left
 
@@ -120,14 +120,27 @@ cargo build --locked --release --bins
 
 Linux 环境可运行 `cargo test --locked --lib --bin capslock-plus-settings` 检查平台无关的配置与编辑逻辑。
 
-### 构建安装包
+### 本地打包
 
-安装 NSIS 3 后，使用上一步生成的 Windows x64 程序和[安装脚本](installer/windows.nsi) 打包。若 `makensis.exe` 尚未加入 PATH，可改用其完整路径。
+安装 NSIS 3 后，用上一步生成的 Windows x64 程序打包。若 NSIS 在自定义目录，可用 `-Makensis` 指定 `makensis.exe` 的完整路径。
 
 ```powershell
-$payload = (Resolve-Path target/release).Path
-$output = Join-Path $PWD 'target/CapsLock-Plus-Setup-x64.exe'
-makensis.exe "/DPAYLOAD_DIR=$payload" "/DOUTPUT_FILE=$output" installer/windows.nsi
+./installer/package.ps1
 ```
 
-在 Linux 上打包时使用 `makensis` 和 `-D` 参数，将 `PAYLOAD_DIR` 指向存放两个 Windows x64 可执行文件的目录。
+[打包脚本](installer/package.ps1) 将安装包、便携 ZIP 和 `SHA256SUMS.txt` 写入 `target/dist`。便携包只包含两个 EXE，安装包使用仓库内的默认配置。在 Linux 上可用 `makensis` 编译[安装脚本](installer/windows.nsi)，通过 `-DPAYLOAD_DIR` 指向存放两个 Windows x64 可执行文件的目录。
+
+## 发布新版本
+
+在 `main` 上提交完要发布的改动后，选择一个未使用的版本号。例如发布 `v0.3.0` 时运行以下两条命令。
+
+```powershell
+git tag v0.3.0
+git push origin main v0.3.0
+```
+
+[Windows release 工作流](.github/workflows/release.yml) 在新建版本标签时运行测试、构建程序并打包。校验通过后，GitHub 自动生成发布说明，并将三个文件附到同名 Release。版本号直接取自标签，无需同步修改 `Cargo.toml`。
+
+- 正式版使用 `v主版本.次版本.修订号`。预发布版可用 `v0.3.0-rc.1`，不会替换最新正式版。
+- 只想试构建时，先把工作流推到默认分支，再到 [Actions → Windows release](https://github.com/SeanZhan9/capslock-plus/actions/workflows/release.yml) 点击 **Run workflow**。在运行结果中下载 `windows-x64`，版本为 `0.0.0-dev`。手动运行和普通分支推送都不会发布。
+- 构建失败时可在 Actions 查看日志。临时故障可重跑，修改代码后请使用新标签。

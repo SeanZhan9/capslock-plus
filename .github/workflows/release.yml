@@ -1,0 +1,82 @@
+name: Windows release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' || github.event.created
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set Windows version
+        run: |
+          $version = '0.0.0-dev'
+          if ($env:GITHUB_EVENT_NAME -eq 'push') {
+            $version = $env:GITHUB_REF_NAME.Substring(1)
+          }
+          "CAPSLOCK_PLUS_VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Test
+        run: cargo test --locked --release
+
+      - name: Build Windows x64 binaries
+        run: cargo build --locked --release --bins
+
+      - name: Package with NSIS
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'nsis.zip'
+          curl.exe -fsSL --retry 3 -o $archive 'https://downloads.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13.zip'
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash $archive).Hash -ne 'BA63DFFC4410EE89193E1CB5A41989991BD77C61068DA17E3156D136B7B0B3D8') {
+            throw 'Could not verify NSIS 3.13.'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
+          ./installer/package.ps1 -Makensis "$env:RUNNER_TEMP/nsis-3.13/Bin/makensis.exe"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64
+          if-no-files-found: error
+          path: |
+            target/dist/CapsLock-Plus-Setup-x64.exe
+            target/dist/CapsLock-Plus-portable-x64.zip
+            target/dist/SHA256SUMS.txt
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.event.created
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-x64
+
+      - name: Verify assets
+        run: sha256sum --check --strict SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            args+=(--prerelease --latest=false)
+          fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --generate-notes --title "CapsLock Plus $GITHUB_REF_NAME" \
+            "${args[@]}" CapsLock-Plus-Setup-x64.exe CapsLock-Plus-portable-x64.zip SHA256SUMS.txt
