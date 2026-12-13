@@ -28,7 +28,8 @@ New-Item -ItemType Directory -Path $dist -Force | Out-Null
 if ($LASTEXITCODE -ne 0 -or (Get-Item -LiteralPath $setup).VersionInfo.ProductVersion -cne $version) {
     throw "Failed to build the installer for $version."
 }
-Compress-Archive -LiteralPath $background.FullName, $settings.FullName -DestinationPath $portable -Force
+$iconsLicense = Join-Path $root 'assets/LUCIDE-LICENSE.txt'
+Compress-Archive -LiteralPath $background.FullName, $settings.FullName, $iconsLicense -DestinationPath $portable -Force
 
 $checksums = foreach ($file in $setup, $portable) {
     $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()

@@ -74,6 +74,7 @@ Section "Install"
   SetOverwrite on
   File "${PAYLOAD_DIR}\capslock-plus.exe"
   File "${PAYLOAD_DIR}\capslock-plus-settings.exe"
+  File "..\assets\LUCIDE-LICENSE.txt"
   SetOverwrite off
   File /oname=capslock-plus.conf "..\assets\default-capslock-plus.conf"
   SetOverwrite on
@@ -131,6 +132,7 @@ Section "Uninstall"
 
   !insertmacro RemoveInstalledFile "$INSTDIR\capslock-plus.exe"
   !insertmacro RemoveInstalledFile "$INSTDIR\capslock-plus-settings.exe"
+  !insertmacro RemoveInstalledFile "$INSTDIR\LUCIDE-LICENSE.txt"
   !insertmacro RemoveInstalledFile "$INSTDIR\capslock-plus.conf.lock"
   ${If} $RemoveConfig == ${BST_CHECKED}
     !insertmacro RemoveInstalledFile "$INSTDIR\capslock-plus.conf"

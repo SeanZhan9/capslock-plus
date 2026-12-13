@@ -12,6 +12,24 @@ fn main() {
         let icon_path = std::path::Path::new(&out_dir).join("capslock-plus.ico");
 
         generate_icon(&svg_path, &icon_path).expect("Failed to generate app icon from SVG");
+        for name in ["keyboard", "settings", "capslock-plus-icon"] {
+            let path = svg_path.with_file_name(format!("{name}.svg"));
+            println!("cargo:rerun-if-changed={}", path.display());
+            let tree = resvg::usvg::Tree::from_data(&fs::read(path).unwrap(), &Default::default())
+                .unwrap();
+            let mut image = resvg::tiny_skia::Pixmap::new(64, 64).unwrap();
+            let scale = 64.0 / tree.size().width();
+            resvg::render(
+                &tree,
+                resvg::tiny_skia::Transform::from_scale(scale, scale),
+                &mut image.as_mut(),
+            );
+            fs::write(
+                std::path::Path::new(&out_dir).join(format!("{name}.rgba")),
+                image.data(),
+            )
+            .unwrap();
+        }
 
         let mut res = winres::WindowsResource::new();
         let icon_path = icon_path.to_string_lossy();
@@ -22,7 +40,6 @@ fn main() {
         }
         res.compile().expect("Failed to embed resources");
 
-        println!("cargo:rerun-if-changed={}", svg_path.display());
         println!("cargo:rerun-if-changed=capslock-plus.conf");
 
         let source = std::path::Path::new(&manifest_dir).join("capslock-plus.conf");
