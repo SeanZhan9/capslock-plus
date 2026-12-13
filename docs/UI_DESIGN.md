@@ -2,6 +2,8 @@
 
 设计基线为 [Figma 键位映射](https://www.figma.com/design/iJ2VEqAOunyt4JgYfQT3wr?node-id=2-2)、[通用设置](https://www.figma.com/design/iJ2VEqAOunyt4JgYfQT3wr?node-id=7-560) 和 [语言下拉菜单](https://www.figma.com/design/iJ2VEqAOunyt4JgYfQT3wr?node-id=9-10)。UI 版本与应用发布版本独立。
 
+[下载 UI v1 的 Figma 源文件](../design/CapsLock-Plus-v1.fig)。这份快照用于备份和跨账号迁移。导入新账号后，核对映射、设置和语言菜单的跳转，再更新上方的画板链接。后续大版本另存快照，日常修改沿用同一份在线设计稿。
+
 ## 如何继续迭代
 
 1. 先看现有画板和下面的组件表。间距、颜色、文案等小改动直接在对应 Rust 模块试验。用 `cargo run --bin capslock-plus-settings -- --config target/ui-preview.conf` 打开独立预览，不需要启动键盘后台。

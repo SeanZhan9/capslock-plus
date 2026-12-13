@@ -130,7 +130,7 @@ Linux 环境可运行 `cargo test --locked --lib --bin capslock-plus-settings` �
 ./installer/package.ps1
 ```
 
-[打包脚本](installer/package.ps1) 将安装包、便携 ZIP 和 `SHA256SUMS.txt` 写入 `target/dist`。便携包只包含两个 EXE，安装包使用仓库内的默认配置。在 Linux 上可用 `makensis` 编译[安装脚本](installer/windows.nsi)，通过 `-DPAYLOAD_DIR` 指向存放两个 Windows x64 可执行文件的目录。
+[打包脚本](installer/package.ps1) 将安装包、便携 ZIP 和 `SHA256SUMS.txt` 写入 `target/dist`。便携包包含两个 EXE 和 Lucide 图标许可证，安装包还包含仓库内的默认配置。在 Linux 上可用 `makensis` 编译[安装脚本](installer/windows.nsi)，通过 `-DPAYLOAD_DIR` 指向存放两个 Windows x64 可执行文件的目录。
 
 ## 发布新版本
 
